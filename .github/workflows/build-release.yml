@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          parts=(bootstrap/source.tar.xz.b64.*)
+          parts=(bootstrap/parts/*)
           if [ ${#parts[@]} -gt 0 ]; then
             echo "Expanding bootstrap source archive..."
             cat "${parts[@]}" > /tmp/source.tar.xz.b64
@@ -79,27 +79,33 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/WatchMaps-Phone-1.0.0.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/WatchMaps-Watch-1.0.0.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/WatchMaps-Phone-1.1.0.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/WatchMaps-Watch-1.1.0.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
+          tag_name: v1.1.0
           target_commitish: main
-          name: Watch Maps 1.0.0
+          name: Watch Maps 1.1.0
           body: |
-            First release of Watch Maps.
+            Watch Maps 1.1.0 fixes location and search issues and improves the watch view.
 
-            - `WatchMaps-Phone-1.0.0.apk`: install on the Android phone (Android 8.0 or newer).
-            - `WatchMaps-Watch-1.0.0.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
+            - Phone location now uses GPS and the network provider together, so a fix arrives faster indoors.
+            - Search shows suggestions as you type. A selected place shows walking time and distance, and sends the route preview to the watch.
+            - The watch shows a green PHONE CONNECTED or grey PHONE NOT CONNECTED badge at the top, and a route preview card with distance and time.
+            - Routes always start from your real location. A failed route no longer shows a raw HTTP 400 error.
+            - Map zoom loads tiles faster (more download threads, larger in-memory cache).
 
-            Both APKs are signed with the same key in `keystore/`, so later builds install as updates over these.
+            - `WatchMaps-Phone-1.1.0.apk`: install on the Android phone (Android 8.0 or newer).
+            - `WatchMaps-Watch-1.1.0.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
+
+            Both APKs are signed with the same key in `keystore/`, so they install as updates over 1.0.0.
             Install and connection steps are in the README.
 
             Map data © OpenStreetMap contributors. Search by Nominatim. Walking routes by FOSSGIS OSRM.
           files: |
-            release/WatchMaps-Phone-1.0.0.apk
-            release/WatchMaps-Watch-1.0.0.apk
+            release/WatchMaps-Phone-1.1.0.apk
+            release/WatchMaps-Watch-1.1.0.apk
           fail_on_unmatched_files: true
