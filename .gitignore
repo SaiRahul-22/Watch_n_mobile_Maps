@@ -1,0 +1,9 @@
+.gradle/
+build/
+**/build/
+local.properties
+# Local build output. CI copies the APKs to the GitHub Release.
+dist/
+*.iml
+.idea/
+.DS_Store

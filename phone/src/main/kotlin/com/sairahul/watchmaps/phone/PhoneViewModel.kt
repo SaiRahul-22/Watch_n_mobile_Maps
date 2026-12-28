@@ -1,0 +1,801 @@
+package com.sairahul.watchmaps.phone
+
+import android.app.Application
+import android.location.Location
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sairahul.watchmaps.shared.LatLon
+import com.sairahul.watchmaps.shared.LiveState
+import com.sairahul.watchmaps.shared.NavAction
+import com.sairahul.watchmaps.shared.RerouteDecider
+import com.sairahul.watchmaps.shared.RouteData
+import com.sairahul.watchmaps.shared.RouteProjector
+import com.sairahul.watchmaps.shared.TileKey
+import com.sairahul.watchmaps.shared.WatchLocation
+import com.sairahul.watchmaps.shared.bearingDegrees
+import com.sairahul.watchmaps.shared.haversineMeters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class NavStatus { IDLE, PREVIEW, NAVIGATING, ARRIVED }
+
+/** One-shot camera instruction for the osmdroid map. [fitRoute] zooms to the whole route. */
+data class FocusRequest(
+    val id: Long,
+    val point: LatLon,
+    val zoom: Double = 16.0,
+    val fitRoute: RouteData? = null,
+    /** False for per-fix following: move the center but keep the zoom the user chose. */
+    val applyZoom: Boolean = true
+)
+
+data class PhoneUiState(
+    val locationPermissionGranted: Boolean = false,
+    val showPermissionDialog: Boolean = false,
+    val permissionPermanentlyDenied: Boolean = false,
+    val userLocation: LatLon? = null,
+    val userBearing: Float? = null,
+    val locationSource: String? = null,
+    val followUser: Boolean = true,
+    val networkAvailable: Boolean = true,
+    val watchConnected: Boolean = false,
+    val watchName: String? = null,
+    val mapCenter: LatLon? = null,
+    val mapZoom: Double = 3.0,
+    val focusRequest: FocusRequest? = null,
+    val destination: SearchResult? = null,
+    val route: RouteData? = null,
+    val status: NavStatus = NavStatus.IDLE,
+    val routingInProgress: Boolean = false,
+    val routingError: String? = null,
+    val rerouting: Boolean = false,
+    val offRoute: Boolean = false,
+    val nextTurnText: String? = null,
+    val nextTurnDistanceMeters: Double? = null,
+    val distanceRemainingMeters: Double? = null,
+    val etaSeconds: Double? = null,
+    val message: String? = null,
+    val showSearchSheet: Boolean = false,
+    val searchQuery: String = "",
+    val searchResults: List<SearchResult> = emptyList(),
+    val isSearching: Boolean = false,
+    val searchError: String? = null,
+    val recentPlaces: List<SearchResult> = emptyList(),
+    val savedPlaces: List<SearchResult> = emptyList()
+) {
+    val isNavigating: Boolean get() = status == NavStatus.NAVIGATING
+    val hasRoutePanel: Boolean get() = destination != null || status != NavStatus.IDLE || routingInProgress
+}
+
+/**
+ * Holds all phone state for one UI session.
+ *
+ * Battery rules: GPS, the watch connection ticker, network monitoring and watch
+ * communication only run between onUiVisible() and onUiHidden(). The phone app does no
+ * background location work. If the phone app goes to the background, the watch sees the
+ * link go quiet and shows its "phone not connected" mark while keeping the last map/route.
+ */
+class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallbacks {
+    private val prefs = app.getSharedPreferences("watchmaps_phone", Application.MODE_PRIVATE)
+    private val http = Net.httpClient()
+    private val tileStore = TileStore(File(app.filesDir, "tiles"), http)
+    private val searchClient = NominatimClient(http, prefs)
+    private val osrm = OsrmClient(http)
+    private val networkMonitor = NetworkMonitor(app)
+
+    private val _ui = MutableStateFlow(
+        PhoneUiState(
+            recentPlaces = SearchResult.listFromJson(prefs.getString(KEY_RECENT, null)),
+            savedPlaces = SearchResult.listFromJson(prefs.getString(KEY_SAVED, null))
+        )
+    )
+    val ui: StateFlow<PhoneUiState> = _ui.asStateFlow()
+
+    private val wear = WearPhoneBridge(app, viewModelScope, this)
+    private val tracker = PhoneLocationTracker(app) { location -> onPhoneFix(location) }
+    private val networkJob: Job = viewModelScope.launch {
+        networkMonitor.online.collect { online ->
+            _ui.update { it.copy(networkAvailable = online) }
+        }
+    }
+
+    private var visible = false
+    private var tickerJob: Job? = null
+    private var lastPhoneFixAtMs = 0L
+    private var lastAnyFixAtMs = 0L
+    private var lastRerouteAtMs = 0L
+    private var rerouteInFlight = false
+    private var routeRequestToken = 0
+    private var focusCounter = 0L
+    private var searchToken = 0
+    private var routeVersionCounter = prefs.getInt(KEY_ROUTE_VERSION, 0)
+
+    // ---------------------------------------------------------------- lifecycle
+
+    fun onUiVisible() {
+        if (visible) return
+        visible = true
+        networkMonitor.start()
+        wear.start()
+        if (_ui.value.locationPermissionGranted) tracker.start()
+        sendStateAsync()
+        tickerJob?.cancel()
+        tickerJob = viewModelScope.launch {
+            while (isActive) {
+                val nodes = refreshWatchConnection()
+                if (nodes.isNotEmpty()) {
+                    wear.sendState(nodes.map { it.id }, buildLiveState())
+                }
+                delay(HEARTBEAT_MS)
+            }
+        }
+    }
+
+    fun onUiHidden() {
+        if (!visible) return
+        visible = false
+        tickerJob?.cancel()
+        tickerJob = null
+        tracker.stop()
+        networkMonitor.stop()
+        wear.stop()
+        _ui.update { it.copy(watchConnected = false) }
+    }
+
+    override fun onCleared() {
+        tracker.stop()
+        networkMonitor.stop()
+        wear.stop()
+        networkJob.cancel()
+        super.onCleared()
+    }
+
+    // ---------------------------------------------------------------- permissions
+
+    /** Shows the explanation dialog once after install. The system dialog follows after "Allow". */
+    fun maybeAskPermissionOnFirstRun() {
+        if (_ui.value.locationPermissionGranted) return
+        if (prefs.getBoolean(KEY_ASKED_LOCATION, false)) return
+        prefs.edit().putBoolean(KEY_ASKED_LOCATION, true).apply()
+        _ui.update { it.copy(showPermissionDialog = true, permissionPermanentlyDenied = false) }
+    }
+
+    fun requestLocationPermission() {
+        // Keep permissionPermanentlyDenied: after a permanent denial this opens the Settings hint.
+        _ui.update { it.copy(showPermissionDialog = true) }
+    }
+
+    fun dismissPermissionDialog() {
+        _ui.update { it.copy(showPermissionDialog = false) }
+    }
+
+    /** Called when the system permission dialog returns. */
+    fun onLocationPermissionResult(granted: Boolean, permanentlyDenied: Boolean) {
+        _ui.update {
+            it.copy(
+                showPermissionDialog = false,
+                permissionPermanentlyDenied = if (granted) false else permanentlyDenied
+            )
+        }
+        setLocationPermission(granted)
+        if (!granted && !permanentlyDenied) {
+            _ui.update { it.copy(message = "Location permission is off. The map and search still work.") }
+        }
+    }
+
+    /** Called on start and after returning from Android Settings. */
+    fun setLocationPermission(granted: Boolean) {
+        _ui.update { it.copy(locationPermissionGranted = granted, showPermissionDialog = if (granted) false else it.showPermissionDialog) }
+        if (visible) {
+            if (granted) tracker.start() else tracker.stop()
+        }
+    }
+
+    // ---------------------------------------------------------------- location
+
+    private fun onPhoneFix(location: Location) {
+        val point = LatLon(location.latitude, location.longitude)
+        if (!point.isValid) return
+        lastPhoneFixAtMs = System.currentTimeMillis()
+        val bearing = if (location.hasBearing()) location.bearing else null
+        val speed = if (location.hasSpeed()) location.speed else null
+        onPositionUpdate(point, bearing, speed, "phone")
+    }
+
+    override fun onWatchLocation(location: WatchLocation) {
+        if (!visible) return
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val now = System.currentTimeMillis()
+            // Phone GPS is the main source. Watch GPS is used only when the phone fix is stale.
+            if (now - lastPhoneFixAtMs < PHONE_FRESH_MS) return@launch
+            if (now - location.timeMs > WATCH_FIX_MAX_AGE_MS) return@launch
+            if (!location.position.isValid) return@launch
+            onPositionUpdate(location.position, location.bearingDegrees, location.speedMps, "watch")
+        }
+    }
+
+    private fun onPositionUpdate(point: LatLon, bearing: Float?, speed: Float?, source: String) {
+        val state = _ui.value
+        val previous = state.userLocation
+        var effectiveBearing = bearing
+        if ((effectiveBearing == null || effectiveBearing <= 0f) && previous != null) {
+            if (haversineMeters(previous, point) >= 3.0) effectiveBearing = bearingDegrees(previous, point)
+        }
+        val now = System.currentTimeMillis()
+        lastAnyFixAtMs = now
+        _ui.update {
+            it.copy(
+                userLocation = point,
+                userBearing = effectiveBearing,
+                locationSource = source,
+                offRoute = it.offRoute
+            )
+        }
+        when (state.status) {
+            NavStatus.NAVIGATING -> updateNavigation(state, point, now)
+            NavStatus.ARRIVED -> {
+                // Stay on the arrival screen. No location-driven camera moves.
+            }
+            NavStatus.IDLE, NavStatus.PREVIEW -> {
+                if (state.followUser) {
+                    emitFocus(point, if (state.mapZoom < 13.0) 16.0 else state.mapZoom)
+                }
+                sendStateAsync()
+            }
+        }
+    }
+
+    /** Centers the map on the user's location (asks for permission when needed). */
+    fun myLocation() {
+        val state = _ui.value
+        if (!state.locationPermissionGranted) {
+            requestLocationPermission()
+            return
+        }
+        _ui.update { it.copy(followUser = true) }
+        val point = state.userLocation
+        if (point != null) {
+            emitFocus(point, if (state.status == NavStatus.PREVIEW) state.mapZoom.coerceIn(14.0, 18.0) else 16.0)
+        } else {
+            if (visible) tracker.start()
+            _ui.update { it.copy(message = "Looking for a GPS fix...") }
+        }
+    }
+
+    /** The user dragged the map with a finger. Stop auto-follow so the map stays where they put it. */
+    fun onUserMapPanned(center: LatLon, zoom: Double) {
+        _ui.update { it.copy(mapCenter = center, mapZoom = zoom, followUser = false) }
+    }
+
+    fun onUserMapZoomed(center: LatLon, zoom: Double) {
+        _ui.update { it.copy(mapCenter = center, mapZoom = zoom) }
+    }
+
+    // ---------------------------------------------------------------- search
+
+    fun openSearch() {
+        searchToken++
+        _ui.update {
+            it.copy(
+                showSearchSheet = true,
+                searchQuery = "",
+                searchResults = emptyList(),
+                searchError = null,
+                isSearching = false
+            )
+        }
+    }
+
+    fun closeSearch() {
+        searchToken++
+        _ui.update { it.copy(showSearchSheet = false, isSearching = false) }
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        searchToken++
+        _ui.update {
+            it.copy(
+                searchQuery = query,
+                searchResults = emptyList(),
+                searchError = null,
+                isSearching = false
+            )
+        }
+    }
+
+    /** Nominatim is called only here, when the user explicitly presses Search. No autocomplete. */
+    fun submitSearch() {
+        val query = _ui.value.searchQuery.trim()
+        if (query.length < 2) {
+            _ui.update { it.copy(searchError = "Type at least 2 characters.") }
+            return
+        }
+        if (_ui.value.isSearching) return
+        // Cached searches still work offline. Only an uncached search needs a connection.
+        if (!_ui.value.networkAvailable && searchClient.cached(query) == null) {
+            _ui.update { it.copy(searchError = "No internet connection. Connect and try again.") }
+            return
+        }
+        val token = ++searchToken
+        _ui.update { it.copy(isSearching = true, searchError = null, searchResults = emptyList()) }
+        viewModelScope.launch {
+            val result = searchClient.search(query)
+            if (token != searchToken) return@launch
+            result.fold(
+                onSuccess = { places ->
+                    _ui.update {
+                        it.copy(
+                            isSearching = false,
+                            searchResults = places,
+                            searchError = if (places.isEmpty()) "No places found for \"$query\"." else null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _ui.update {
+                        it.copy(
+                            isSearching = false,
+                            searchResults = emptyList(),
+                            searchError = error.message ?: "Search failed. Try again."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleSaved(place: SearchResult) {
+        val saved = _ui.value.savedPlaces
+        val updated = if (saved.any { it.id == place.id }) {
+            saved.filter { it.id != place.id }
+        } else {
+            (listOf(place) + saved.filter { it.id != place.id }).take(MAX_SAVED)
+        }
+        prefs.edit().putString(KEY_SAVED, SearchResult.listToJson(updated)).apply()
+        _ui.update { it.copy(savedPlaces = updated) }
+    }
+
+    private fun addRecent(place: SearchResult) {
+        val updated = (listOf(place) + _ui.value.recentPlaces.filter { it.id != place.id }).take(MAX_RECENT)
+        prefs.edit().putString(KEY_RECENT, SearchResult.listToJson(updated)).apply()
+        _ui.update { it.copy(recentPlaces = updated) }
+    }
+
+    // ---------------------------------------------------------------- routes
+
+    /**
+     * Plans a walking route to [place] from the current location, or from [originFallback]
+     * (the current map center) when there is no GPS fix yet. Shows a preview first.
+     */
+    fun selectPlace(place: SearchResult, originFallback: LatLon?) {
+        addRecent(place)
+        val token = ++routeRequestToken
+        rerouteInFlight = false
+        lastRerouteAtMs = 0L
+        _ui.update {
+            it.copy(
+                showSearchSheet = false,
+                searchQuery = "",
+                searchResults = emptyList(),
+                searchError = null,
+                isSearching = false,
+                destination = place,
+                route = null,
+                status = NavStatus.PREVIEW,
+                routingInProgress = true,
+                routingError = null,
+                rerouting = false,
+                offRoute = false,
+                nextTurnText = null,
+                nextTurnDistanceMeters = null,
+                distanceRemainingMeters = null,
+                etaSeconds = null,
+                followUser = false,
+                message = null
+            )
+        }
+        sendStateAsync()
+        planRoute(place, originFallback, token)
+    }
+
+    fun retryRoute(originFallback: LatLon?) {
+        val place = _ui.value.destination ?: return
+        val token = ++routeRequestToken
+        _ui.update { it.copy(status = NavStatus.PREVIEW, routingInProgress = true, routingError = null, route = null) }
+        planRoute(place, originFallback, token)
+    }
+
+    private fun planRoute(place: SearchResult, originFallback: LatLon?, token: Int) {
+        viewModelScope.launch {
+            val state = _ui.value
+            val origin = state.userLocation ?: originFallback
+            if (origin == null) {
+                if (token == routeRequestToken) {
+                    _ui.update {
+                        it.copy(
+                            routingInProgress = false,
+                            routingError = "Waiting for a location. Allow location access or move the map, then try again."
+                        )
+                    }
+                }
+                return@launch
+            }
+            if (!_ui.value.networkAvailable) {
+                if (token == routeRequestToken) {
+                    _ui.update { it.copy(routingInProgress = false, routingError = "No internet connection. Connect and try again.") }
+                }
+                return@launch
+            }
+            val version = nextRouteVersion()
+            val result = osrm.route(origin, place.latLon, place.name, version)
+            if (token != routeRequestToken) return@launch
+            result.fold(
+                onSuccess = { route ->
+                    if (token != routeRequestToken) return@fold
+                    _ui.update {
+                        it.copy(
+                            route = route,
+                            status = NavStatus.PREVIEW,
+                            routingInProgress = false,
+                            routingError = null,
+                            distanceRemainingMeters = route.distanceMeters,
+                            etaSeconds = route.durationSeconds
+                        )
+                    }
+                    emitFocus(place.latLon, 14.0, fitRoute = route)
+                },
+                onFailure = { error ->
+                    if (token != routeRequestToken) return@fold
+                    _ui.update {
+                        it.copy(
+                            route = null,
+                            routingInProgress = false,
+                            routingError = error.message ?: "Could not get a route. Try again."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /** Starts live navigation with the previewed route. */
+    fun startNavigation() {
+        val state = _ui.value
+        val route = state.route ?: return
+        if (state.status != NavStatus.PREVIEW) return
+        val position = state.userLocation
+        if (position == null) {
+            _ui.update { it.copy(message = "Waiting for a GPS fix. Make sure location is on.") }
+            return
+        }
+        routeRequestToken++
+        rerouteInFlight = false
+        lastRerouteAtMs = System.currentTimeMillis()
+        val progress = RouteProjector.progress(position, route)
+        _ui.update {
+            it.copy(
+                status = NavStatus.NAVIGATING,
+                followUser = true,
+                offRoute = false,
+                rerouting = false,
+                routingError = null,
+                message = null,
+                nextTurnText = progress.nextTurnText,
+                nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
+                distanceRemainingMeters = progress.remainingMeters,
+                etaSeconds = progress.remainingSeconds
+            )
+        }
+        emitFocus(position, 16.0)
+        viewModelScope.launch {
+            val current = _ui.value.route ?: return@launch
+            sendRouteToAll(current)
+            sendStateNow()
+            preSendCachedTiles(current)
+        }
+    }
+
+    fun stopNavigation() {
+        routeRequestToken++
+        rerouteInFlight = false
+        _ui.update {
+            it.copy(
+                status = NavStatus.IDLE,
+                destination = null,
+                route = null,
+                routingInProgress = false,
+                routingError = null,
+                rerouting = false,
+                offRoute = false,
+                nextTurnText = null,
+                nextTurnDistanceMeters = null,
+                distanceRemainingMeters = null,
+                etaSeconds = null,
+                message = null,
+                followUser = false
+            )
+        }
+        sendStateAsync()
+    }
+
+    /** Called for each fresh fix while navigating. Handles progress, arrival and re-routing. */
+    private fun updateNavigation(state: PhoneUiState, point: LatLon, nowMs: Long) {
+        val route = state.route ?: return
+        val progress = RouteProjector.progress(point, route)
+        val distanceToDestination = haversineMeters(point, route.destination)
+        val action = RerouteDecider.decide(
+            navigating = true,
+            distanceToDestinationMeters = distanceToDestination,
+            distanceFromRouteMeters = progress.distanceFromRouteMeters,
+            nowMs = nowMs,
+            lastRerouteAtMs = lastRerouteAtMs,
+            requestInFlight = rerouteInFlight
+        )
+        when (action) {
+            NavAction.ARRIVE -> {
+                rerouteInFlight = false
+                _ui.update {
+                    it.copy(
+                        status = NavStatus.ARRIVED,
+                        rerouting = false,
+                        offRoute = false,
+                        followUser = false,
+                        nextTurnText = "Arrived at destination",
+                        nextTurnDistanceMeters = 0.0,
+                        distanceRemainingMeters = 0.0,
+                        etaSeconds = 0.0,
+                        message = null
+                    )
+                }
+                sendStateAsync()
+            }
+            NavAction.REROUTE -> {
+                rerouteInFlight = true
+                lastRerouteAtMs = nowMs
+                _ui.update {
+                    it.copy(
+                        rerouting = true,
+                        offRoute = true,
+                        nextTurnText = progress.nextTurnText,
+                        nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
+                        distanceRemainingMeters = progress.remainingMeters,
+                        etaSeconds = progress.remainingSeconds
+                    )
+                }
+                if (state.followUser) emitFocus(point, 16.0, applyZoom = false)
+                sendStateAsync()
+                requestReroute(route, point)
+            }
+            NavAction.NONE -> {
+                val isOffRoute = rerouteInFlight || progress.distanceFromRouteMeters > RerouteDecider.OFF_ROUTE_METERS
+                _ui.update {
+                    it.copy(
+                        rerouting = rerouteInFlight,
+                        offRoute = isOffRoute,
+                        nextTurnText = progress.nextTurnText,
+                        nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
+                        distanceRemainingMeters = progress.remainingMeters,
+                        etaSeconds = progress.remainingSeconds
+                    )
+                }
+                if (state.followUser) emitFocus(point, 16.0, applyZoom = false)
+                sendStateAsync()
+            }
+        }
+    }
+
+    private fun requestReroute(oldRoute: RouteData, from: LatLon) {
+        val token = routeRequestToken
+        val version = nextRouteVersion()
+        viewModelScope.launch {
+            val result = osrm.route(from, oldRoute.destination, oldRoute.destinationName, version)
+            if (token != routeRequestToken) return@launch
+            result.fold(
+                onSuccess = { newRoute ->
+                    if (token != routeRequestToken || _ui.value.status != NavStatus.NAVIGATING) return@fold
+                    rerouteInFlight = false
+                    lastRerouteAtMs = System.currentTimeMillis()
+                    val current = _ui.value
+                    val progress = RouteProjector.progress(current.userLocation ?: from, newRoute)
+                    _ui.update {
+                        it.copy(
+                            route = newRoute,
+                            offRoute = false,
+                            rerouting = false,
+                            nextTurnText = progress.nextTurnText,
+                            nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
+                            distanceRemainingMeters = progress.remainingMeters,
+                            etaSeconds = progress.remainingSeconds,
+                            message = null
+                        )
+                    }
+                    sendRouteToAll(newRoute)
+                    sendStateNow()
+                },
+                onFailure = {
+                    if (token != routeRequestToken || _ui.value.status != NavStatus.NAVIGATING) return@fold
+                    // Keep the old route on screen. The next fix after the cooldown retries.
+                    rerouteInFlight = false
+                    _ui.update { it.copy(rerouting = false, offRoute = true) }
+                    sendStateAsync()
+                }
+            )
+        }
+    }
+
+    private fun nextRouteVersion(): Int {
+        routeVersionCounter += 1
+        prefs.edit().putInt(KEY_ROUTE_VERSION, routeVersionCounter).apply()
+        return routeVersionCounter
+    }
+
+    // ---------------------------------------------------------------- watch bridge
+
+    private fun buildLiveState(): LiveState {
+        val s = _ui.value
+        val base = LiveState(
+            lat = s.userLocation?.lat,
+            lon = s.userLocation?.lon,
+            bearingDegrees = s.userBearing,
+            locationSource = s.locationSource,
+            locationAtMs = lastAnyFixAtMs,
+            sentAtMs = System.currentTimeMillis()
+        )
+        return when (s.status) {
+            NavStatus.IDLE, NavStatus.PREVIEW -> base.copy(
+                navActive = false,
+                arrived = false,
+                routeVersion = 0,
+                message = if (!s.networkAvailable) "Phone has no internet" else null
+            )
+            NavStatus.NAVIGATING -> {
+                val route = s.route
+                base.copy(
+                    navActive = true,
+                    arrived = false,
+                    routeVersion = route?.version ?: 0,
+                    destinationName = route?.destinationName ?: s.destination?.name,
+                    destinationLat = route?.destination?.lat,
+                    destinationLon = route?.destination?.lon,
+                    distanceRemainingMeters = s.distanceRemainingMeters,
+                    etaSeconds = s.etaSeconds,
+                    nextTurnText = s.nextTurnText,
+                    nextTurnDistanceMeters = s.nextTurnDistanceMeters,
+                    offRoute = s.offRoute,
+                    message = when {
+                        s.rerouting -> "Re-routing..."
+                        s.offRoute -> "Off route. Finding a new way..."
+                        !s.networkAvailable -> "Phone offline: using saved route"
+                        else -> null
+                    }
+                )
+            }
+            NavStatus.ARRIVED -> {
+                val route = s.route
+                base.copy(
+                    navActive = false,
+                    arrived = true,
+                    routeVersion = route?.version ?: 0,
+                    destinationName = route?.destinationName ?: s.destination?.name,
+                    destinationLat = route?.destination?.lat,
+                    destinationLon = route?.destination?.lon,
+                    distanceRemainingMeters = 0.0,
+                    etaSeconds = 0.0,
+                    nextTurnText = "Arrived at destination",
+                    nextTurnDistanceMeters = 0.0
+                )
+            }
+        }
+    }
+
+    private fun routeForWatch(): RouteData? {
+        val s = _ui.value
+        val route = s.route ?: return null
+        return if (s.status == NavStatus.NAVIGATING || s.status == NavStatus.ARRIVED) route else null
+    }
+
+    private fun sendStateAsync() {
+        if (!visible) return
+        viewModelScope.launch { sendStateNow() }
+    }
+
+    private suspend fun sendStateNow() {
+        if (!visible) return
+        val nodes = wear.connectedWatchNodes()
+        if (nodes.isEmpty()) return
+        wear.sendState(nodes.map { it.id }, buildLiveState())
+    }
+
+    private suspend fun sendRouteToAll(route: RouteData) {
+        if (!visible) return
+        for (node in wear.connectedWatchNodes()) {
+            wear.sendRoute(node.id, route)
+        }
+    }
+
+    /** Sends cached tiles already on the phone along the route. It never downloads new tiles. */
+    private suspend fun preSendCachedTiles(route: RouteData) {
+        val nodes = wear.connectedWatchNodes()
+        if (nodes.isEmpty()) return
+        tileStore.sendCachedTilesAlongRoute(route) { key, bytes ->
+            if (!visible) return@sendCachedTilesAlongRoute false
+            var any = false
+            for (node in nodes) {
+                if (wear.sendTile(node.id, key, bytes)) any = true
+            }
+            any
+        }
+    }
+
+    private suspend fun refreshWatchConnection(): List<WatchNode> {
+        val nodes = wear.connectedWatchNodes()
+        val connected = nodes.isNotEmpty()
+        val name = nodes.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+        val wasConnected = _ui.value.watchConnected
+        _ui.update {
+            it.copy(
+                watchConnected = connected,
+                watchName = if (connected) (name ?: it.watchName) else it.watchName
+            )
+        }
+        if (connected && !wasConnected) {
+            routeForWatch()?.let { route -> wear.sendRoute(nodes.first().id, route) }
+        }
+        return nodes
+    }
+
+    override fun onWatchHello(nodeId: String) {
+        if (!visible) return
+        viewModelScope.launch {
+            _ui.update { it.copy(watchConnected = true) }
+            routeForWatch()?.let { wear.sendRoute(nodeId, it) }
+            wear.sendState(listOf(nodeId), buildLiveState())
+        }
+    }
+
+    override fun onTileRequest(nodeId: String, key: TileKey) {
+        if (!visible) return
+        viewModelScope.launch {
+            val bytes = tileStore.getTile(key) ?: return@launch
+            if (visible) wear.sendTile(nodeId, key, bytes)
+        }
+    }
+
+    override fun onRouteRequest(nodeId: String) {
+        if (!visible) return
+        viewModelScope.launch {
+            routeForWatch()?.let { wear.sendRoute(nodeId, it) }
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun emitFocus(point: LatLon, zoom: Double, fitRoute: RouteData? = null, applyZoom: Boolean = true) {
+        focusCounter += 1
+        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, fitRoute, applyZoom)) }
+    }
+
+    fun clearMessage() {
+        _ui.update { it.copy(message = null) }
+    }
+
+    companion object {
+        const val HEARTBEAT_MS = 3_000L
+        const val PHONE_FRESH_MS = 8_000L
+        const val WATCH_FIX_MAX_AGE_MS = 30_000L
+        private const val MAX_RECENT = 8
+        private const val MAX_SAVED = 24
+        private const val KEY_RECENT = "recent_places"
+        private const val KEY_SAVED = "saved_places"
+        private const val KEY_ROUTE_VERSION = "route_version_counter"
+        private const val KEY_ASKED_LOCATION = "asked_location"
+    }
+}
