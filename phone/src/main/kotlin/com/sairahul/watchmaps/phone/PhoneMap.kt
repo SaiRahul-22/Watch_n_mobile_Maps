@@ -150,7 +150,8 @@ fun PhoneMap(
         if (fit != null && fit.points.size >= 2) {
             suppressUntil.set(SystemClock.elapsedRealtime() + 900L)
             val points = fit.points.map { GeoPoint(it.lat, it.lon) }
-            map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), true, 110)
+            // Jump straight to the route instead of animating through every zoom level.
+            map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, 110)
         } else if (!focus.applyZoom) {
             // Per-fix follow: jump to the new position, keep the user's zoom level.
             suppressUntil.set(SystemClock.elapsedRealtime() + 80L)
@@ -161,7 +162,7 @@ fun PhoneMap(
             map.controller.setZoom(focus.zoom)
         } else {
             suppressUntil.set(SystemClock.elapsedRealtime() + 800L)
-            map.controller.animateTo(target, focus.zoom, 500L)
+            map.controller.animateTo(target, focus.zoom, 300L)
         }
     }
 
@@ -179,4 +180,13 @@ fun configureOsmdroid(context: android.content.Context) {
     config.userAgentValue = Net.USER_AGENT
     config.osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
     config.osmdroidTileCache = java.io.File(config.osmdroidBasePath, "tiles")
+    // Faster zoom and pan: more parallel tile downloads, more tiles kept in memory,
+    // and a bounded disk cache so the map does not fill the phone storage.
+    config.tileDownloadThreads = 4.toShort()
+    config.tileFileSystemThreads = 4.toShort()
+    config.cacheMapTileCount = 48.toShort()
+    config.tileDownloadMaxQueueSize = 64.toShort()
+    config.tileFileSystemMaxQueueSize = 32.toShort()
+    config.tileFileSystemCacheMaxBytes = 160L * 1024L * 1024L
+    config.tileFileSystemCacheTrimBytes = 140L * 1024L * 1024L
 }

@@ -316,7 +316,16 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             val route = RouteCodec.decode(bytes) ?: return@launch
             // The state message may arrive just after the channel; if so, the ticker asks again.
             if (route.version != version || _ui.value.state?.routeVersion != version) return@launch
-            _ui.update { it.copy(route = route, phoneConnected = true) }
+            _ui.update { s ->
+                val preview = s.state?.navActive != true && s.state?.arrived != true
+                if (preview) {
+                    // Preview route: fit the whole walk on screen until navigation starts.
+                    val (fitCenter, fitZoom) = routeFit(route)
+                    s.copy(route = route, phoneConnected = true, center = fitCenter, zoom = fitZoom, follow = false)
+                } else {
+                    s.copy(route = route, phoneConnected = true)
+                }
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { routeFile.writeBytes(bytes) }
             }
@@ -327,6 +336,29 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         if (nowMs - lastRouteRequestAtMs < ROUTE_REQUEST_GAP_MS) return
         lastRouteRequestAtMs = nowMs
         viewModelScope.launch { bridge.requestRoute() }
+    }
+
+    /** Center and integer zoom that show the whole route inside the 402 x 476 screen. */
+    private fun routeFit(route: RouteData): Pair<LatLon, Int> {
+        val points = route.points
+        if (points.isEmpty()) return route.destination to 16
+        var minLat = 90.0
+        var maxLat = -90.0
+        var minLon = 180.0
+        var maxLon = -180.0
+        for (p in points) {
+            if (p.lat < minLat) minLat = p.lat
+            if (p.lat > maxLat) maxLat = p.lat
+            if (p.lon < minLon) minLon = p.lon
+            if (p.lon > maxLon) maxLon = p.lon
+        }
+        val center = LatLon((minLat + maxLat) / 2.0, (minLon + maxLon) / 2.0)
+        for (z in 16 downTo TileMath.MIN_ZOOM) {
+            val dx = TileMath.lonToWorldX(maxLon, z) - TileMath.lonToWorldX(minLon, z)
+            val dy = TileMath.latToWorldY(minLat, z) - TileMath.latToWorldY(maxLat, z)
+            if (dx <= 360.0 && dy <= 380.0) return center to z
+        }
+        return center to TileMath.MIN_ZOOM
     }
 
     private fun destinationOf(state: LiveState): LatLon? {

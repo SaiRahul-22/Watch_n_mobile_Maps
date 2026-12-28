@@ -296,7 +296,11 @@ private fun RoutePanel(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = UiColors.Accent)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Finding a walking route...", color = UiColors.Text, fontSize = 13.sp)
+                                Text(
+                                    if (state.userLocation == null) "Getting your location..." else "Finding a walking route...",
+                                    color = UiColors.Text,
+                                    fontSize = 13.sp
+                                )
                             }
                         }
                         state.route != null -> {
@@ -484,7 +488,7 @@ private fun SearchSheet(
                     if (state.savedPlaces.isEmpty() && state.recentPlaces.isEmpty()) {
                         item(key = "empty-hint") {
                             Text(
-                                "Search for a place by name. Results come from OpenStreetMap and are cached on this phone.",
+                                "Search for a place by name. Suggestions appear as you type. Results come from OpenStreetMap and are cached on this phone.",
                                 color = UiColors.Muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
@@ -493,14 +497,23 @@ private fun SearchSheet(
                     }
                 } else {
                     if (state.searchResults.isNotEmpty()) {
-                        item(key = "label-results") { SectionLabel("RESULTS") }
+                        item(key = "label-results") { SectionLabel("SUGGESTIONS") }
                         items(state.searchResults, key = { "result-" + it.id }) { place ->
                             PlaceRow(place, saved = place.id in savedIds, onClick = { onSelectPlace(place) }, onToggleSaved = { onToggleSaved(place) })
                         }
-                    } else if (!state.isSearching && state.searchError == null) {
-                        item(key = "press-search") {
+                    } else if (state.searchQuery.trim().length < 2 && state.searchError == null) {
+                        item(key = "type-more") {
                             Text(
-                                "Press Search to look up this place.",
+                                "Type at least 2 characters to see suggestions.",
+                                color = UiColors.Muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(vertical = 14.dp)
+                            )
+                        }
+                    } else if (!state.isSearching && state.searchError == null && state.searchQuery.trim().length >= 2) {
+                        item(key = "no-results") {
+                            Text(
+                                "No places found. Try a different name.",
                                 color = UiColors.Muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
@@ -510,7 +523,7 @@ private fun SearchSheet(
                 }
             }
             Text(
-                "Search by OpenStreetMap Nominatim. One request at a time. Results are cached.",
+                "Places from OpenStreetMap Nominatim. Suggestions update as you type. One request at a time. Results are cached.",
                 color = UiColors.Muted,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(top = 6.dp)

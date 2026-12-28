@@ -116,6 +116,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private var routeRequestToken = 0
     private var focusCounter = 0L
     private var searchToken = 0
+    private var suggestionJob: Job? = null
     private var routeVersionCounter = prefs.getInt(KEY_ROUTE_VERSION, 0)
 
     // ---------------------------------------------------------------- lifecycle
@@ -144,6 +145,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         visible = false
         tickerJob?.cancel()
         tickerJob = null
+        suggestionJob?.cancel()
+        suggestionJob = null
         tracker.stop()
         networkMonitor.stop()
         wear.stop()
@@ -151,6 +154,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     }
 
     override fun onCleared() {
+        suggestionJob?.cancel()
         tracker.stop()
         networkMonitor.stop()
         wear.stop()
@@ -265,7 +269,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         if (point != null) {
             emitFocus(point, if (state.status == NavStatus.PREVIEW) state.mapZoom.coerceIn(14.0, 18.0) else 16.0)
         } else {
-            if (visible) tracker.start()
+            if (visible) {
+                if (tracker.isRunning) tracker.restart() else tracker.start()
+            }
             _ui.update { it.copy(message = "Looking for a GPS fix...") }
         }
     }
@@ -283,6 +289,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     fun openSearch() {
         searchToken++
+        suggestionJob?.cancel()
         _ui.update {
             it.copy(
                 showSearchSheet = true,
@@ -296,34 +303,75 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     fun closeSearch() {
         searchToken++
+        suggestionJob?.cancel()
         _ui.update { it.copy(showSearchSheet = false, isSearching = false) }
     }
 
+    /**
+     * As-you-type suggestions. The query is debounced, then sent through the same
+     * one-at-a-time, rate-limited and cached Nominatim client as an explicit search.
+     */
     fun onSearchQueryChanged(query: String) {
         searchToken++
+        val token = searchToken
+        suggestionJob?.cancel()
+        val trimmed = query.trim()
         _ui.update {
             it.copy(
                 searchQuery = query,
-                searchResults = emptyList(),
+                searchResults = if (trimmed.length < 2) emptyList() else it.searchResults,
                 searchError = null,
                 isSearching = false
             )
         }
+        if (trimmed.length < 2) return
+        suggestionJob = viewModelScope.launch {
+            delay(SUGGEST_DEBOUNCE_MS)
+            if (token != searchToken) return@launch
+            // Cached suggestions work offline. An uncached suggestion needs a connection.
+            if (!_ui.value.networkAvailable && searchClient.cached(trimmed) == null) return@launch
+            _ui.update { if (token == searchToken) it.copy(isSearching = true, searchError = null) else it }
+            val result = searchClient.search(trimmed)
+            if (token != searchToken) return@launch
+            result.fold(
+                onSuccess = { places ->
+                    _ui.update {
+                        if (token == searchToken) {
+                            it.copy(isSearching = false, searchResults = places, searchError = null)
+                        } else {
+                            it
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    _ui.update {
+                        if (token == searchToken) {
+                            it.copy(
+                                isSearching = false,
+                                searchError = error.message ?: "Search failed. Try again."
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+            )
+        }
     }
 
-    /** Nominatim is called only here, when the user explicitly presses Search. No autocomplete. */
+    /** Explicit search from the Search button or the keyboard search key. */
     fun submitSearch() {
         val query = _ui.value.searchQuery.trim()
         if (query.length < 2) {
             _ui.update { it.copy(searchError = "Type at least 2 characters.") }
             return
         }
-        if (_ui.value.isSearching) return
         // Cached searches still work offline. Only an uncached search needs a connection.
         if (!_ui.value.networkAvailable && searchClient.cached(query) == null) {
             _ui.update { it.copy(searchError = "No internet connection. Connect and try again.") }
             return
         }
+        suggestionJob?.cancel()
         val token = ++searchToken
         _ui.update { it.copy(isSearching = true, searchError = null, searchResults = emptyList()) }
         viewModelScope.launch {
@@ -332,20 +380,28 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             result.fold(
                 onSuccess = { places ->
                     _ui.update {
-                        it.copy(
-                            isSearching = false,
-                            searchResults = places,
-                            searchError = if (places.isEmpty()) "No places found for \"$query\"." else null
-                        )
+                        if (token == searchToken) {
+                            it.copy(
+                                isSearching = false,
+                                searchResults = places,
+                                searchError = if (places.isEmpty()) "No places found for \"$query\"." else null
+                            )
+                        } else {
+                            it
+                        }
                     }
                 },
                 onFailure = { error ->
                     _ui.update {
-                        it.copy(
-                            isSearching = false,
-                            searchResults = emptyList(),
-                            searchError = error.message ?: "Search failed. Try again."
-                        )
+                        if (token == searchToken) {
+                            it.copy(
+                                isSearching = false,
+                                searchResults = emptyList(),
+                                searchError = error.message ?: "Search failed. Try again."
+                            )
+                        } else {
+                            it
+                        }
                     }
                 }
             )
@@ -377,6 +433,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
      */
     fun selectPlace(place: SearchResult, originFallback: LatLon?) {
         addRecent(place)
+        searchToken++
+        suggestionJob?.cancel()
         val token = ++routeRequestToken
         rerouteInFlight = false
         lastRerouteAtMs = 0L
@@ -403,31 +461,47 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             )
         }
         sendStateAsync()
-        planRoute(place, originFallback, token)
+        planRoute(place, token)
     }
 
     fun retryRoute(originFallback: LatLon?) {
         val place = _ui.value.destination ?: return
         val token = ++routeRequestToken
         _ui.update { it.copy(status = NavStatus.PREVIEW, routingInProgress = true, routingError = null, route = null) }
-        planRoute(place, originFallback, token)
+        planRoute(place, token)
     }
 
-    private fun planRoute(place: SearchResult, originFallback: LatLon?, token: Int) {
+    private fun planRoute(place: SearchResult, token: Int) {
         viewModelScope.launch {
-            val state = _ui.value
-            val origin = state.userLocation ?: originFallback
-            if (origin == null) {
-                if (token == routeRequestToken) {
-                    _ui.update {
-                        it.copy(
-                            routingInProgress = false,
-                            routingError = "Waiting for a location. Allow location access or move the map, then try again."
-                        )
-                    }
+            // The route always starts at the phone's real location, never at the world map center.
+            if (_ui.value.userLocation == null) {
+                if (token == routeRequestToken && _ui.value.locationPermissionGranted && visible) {
+                    if (tracker.isRunning) tracker.restart() else tracker.start()
                 }
-                return@launch
+                val deadline = System.currentTimeMillis() + FIX_WAIT_MS
+                while (token == routeRequestToken && _ui.value.userLocation == null && System.currentTimeMillis() < deadline) {
+                    delay(200L)
+                }
+                if (token != routeRequestToken) return@launch
+                if (_ui.value.userLocation == null) {
+                    _ui.update {
+                        if (token == routeRequestToken) {
+                            it.copy(
+                                routingInProgress = false,
+                                routingError = if (it.locationPermissionGranted) {
+                                    "Waiting for a GPS fix. Go outside or near a window, then tap Retry."
+                                } else {
+                                    "Turn on location for Watch Maps to get distance and time to this place."
+                                }
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    return@launch
+                }
             }
+            val origin = _ui.value.userLocation ?: return@launch
             if (!_ui.value.networkAvailable) {
                 if (token == routeRequestToken) {
                     _ui.update { it.copy(routingInProgress = false, routingError = "No internet connection. Connect and try again.") }
@@ -451,6 +525,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                         )
                     }
                     emitFocus(place.latLon, 14.0, fitRoute = route)
+                    // Send the preview route and its distance/time to the watch right away.
+                    sendStateNow()
+                    sendRouteToAll(route)
                 },
                 onFailure = { error ->
                     if (token != routeRequestToken) return@fold
@@ -650,12 +727,25 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             sentAtMs = System.currentTimeMillis()
         )
         return when (s.status) {
-            NavStatus.IDLE, NavStatus.PREVIEW -> base.copy(
-                navActive = false,
-                arrived = false,
-                routeVersion = 0,
-                message = if (!s.networkAvailable) "Phone has no internet" else null
-            )
+            NavStatus.IDLE, NavStatus.PREVIEW -> {
+                val route = s.route
+                val destination = route?.destination ?: s.destination?.latLon
+                base.copy(
+                    navActive = false,
+                    arrived = false,
+                    routeVersion = route?.version ?: 0,
+                    destinationName = route?.destinationName ?: s.destination?.name,
+                    destinationLat = destination?.lat,
+                    destinationLon = destination?.lon,
+                    distanceRemainingMeters = route?.distanceMeters,
+                    etaSeconds = route?.durationSeconds,
+                    message = when {
+                        !s.networkAvailable -> "Phone has no internet"
+                        s.status == NavStatus.PREVIEW && route != null -> "Route ready. Start on phone."
+                        else -> null
+                    }
+                )
+            }
             NavStatus.NAVIGATING -> {
                 val route = s.route
                 base.copy(
@@ -699,7 +789,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private fun routeForWatch(): RouteData? {
         val s = _ui.value
         val route = s.route ?: return null
-        return if (s.status == NavStatus.NAVIGATING || s.status == NavStatus.ARRIVED) route else null
+        // Preview, live navigation and arrival all show the route on the watch.
+        return if (s.status != NavStatus.IDLE) route else null
     }
 
     private fun sendStateAsync() {
@@ -789,6 +880,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     companion object {
         const val HEARTBEAT_MS = 3_000L
+        const val SUGGEST_DEBOUNCE_MS = 500L
+        const val FIX_WAIT_MS = 20_000L
         const val PHONE_FRESH_MS = 8_000L
         const val WATCH_FIX_MAX_AGE_MS = 30_000L
         private const val MAX_RECENT = 8

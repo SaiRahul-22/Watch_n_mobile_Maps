@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -55,8 +56,13 @@ class OsrmClient(
             try {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        val message = when (response.code) {
-                            429 -> "Routing service is busy. Try again in a moment."
+                        val errorBody = response.body?.string().orEmpty()
+                        val code = runCatching { JSONObject(errorBody).optString("code") }.getOrNull()
+                        val message = when {
+                            response.code == 429 -> "Routing service is busy. Try again in a moment."
+                            code == "NoRoute" -> "No walking route found to this place."
+                            code == "InvalidQuery" || code == "InvalidValue" || code == "InvalidOptions" ->
+                                "Could not plan a walking route to this place."
                             else -> "Routing failed (HTTP ${response.code}). Try again."
                         }
                         return@withLock Result.failure(IOException(message))

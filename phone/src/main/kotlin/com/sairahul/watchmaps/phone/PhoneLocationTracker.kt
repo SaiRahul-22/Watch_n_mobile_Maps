@@ -14,8 +14,11 @@ import com.sairahul.watchmaps.shared.haversineMeters
 
 /**
  * Foreground phone GPS tracker. It runs only between start() and stop().
- * Interval is 2 seconds while moving and slows to 5 seconds after 15 seconds still.
- * GPS is the primary provider; the network provider is used only when GPS is off.
+ *
+ * GPS and the network provider are both requested at the same time, so an indoor phone
+ * still gets a quick Wi-Fi/cell fix while GPS warms up. The newest last-known fix from
+ * any provider is delivered immediately. Interval is 2 seconds while moving and slows to
+ * 5 seconds after 15 seconds still.
  */
 class PhoneLocationTracker(
     context: Context,
@@ -39,10 +42,12 @@ class PhoneLocationTracker(
         @Deprecated("Deprecated in Java")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
-        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderEnabled(provider: String) {
+            if (running) scheduleRestart()
+        }
 
         override fun onProviderDisabled(provider: String) {
-            // If GPS is turned off while running, try the network provider.
+            // If one provider is turned off while running, re-register the remaining ones.
             if (running) scheduleRestart()
         }
     }
@@ -55,22 +60,27 @@ class PhoneLocationTracker(
         }
     }
 
+    private val retryRunnable = Runnable {
+        if (running) requestUpdates()
+    }
+
     @SuppressLint("MissingPermission")
     fun start() {
         if (running) return
+        val providers = enabledProviders()
+        if (providers.isEmpty()) {
+            // No provider is on right now. Leave running=false so the next call can retry.
+            running = false
+            return
+        }
         running = true
         lastPoint = null
         intervalMs = MOVING_INTERVAL_MS
         lastMovementAtMs = SystemClock.elapsedRealtime()
-        val provider = bestProvider() ?: return
-        // A recent last-known fix gives the UI and route search something immediately.
-        try {
-            val last = locationManager.getLastKnownLocation(provider)
-            if (last != null && System.currentTimeMillis() - last.time in 0..LAST_KNOWN_MAX_AGE_MS) {
-                handle(last, fromLastKnown = true)
-            }
-        } catch (_: SecurityException) {
-        } catch (_: Exception) {
+        // A recent last-known fix from any provider gives the UI and routes something at once.
+        val last = newestLastKnown(providers)
+        if (last != null) {
+            handle(last, fromLastKnown = true)
         }
         requestUpdates()
     }
@@ -78,33 +88,83 @@ class PhoneLocationTracker(
     fun stop() {
         running = false
         handler.removeCallbacks(restartRunnable)
+        handler.removeCallbacks(retryRunnable)
         restartScheduled = false
         removeUpdates()
     }
 
+    /** Restarts the listeners. Used when the user taps the location button and no fix has arrived yet. */
+    @SuppressLint("MissingPermission")
+    fun restart() {
+        if (!running) {
+            start()
+            return
+        }
+        removeUpdates()
+        val last = newestLastKnown(enabledProviders())
+        if (last != null) handle(last, fromLastKnown = true)
+        requestUpdates()
+    }
+
     val isRunning: Boolean get() = running
 
-    private fun bestProvider(): String? {
-        return try {
-            when {
-                locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                else -> null
-            }
+    private fun enabledProviders(): List<String> {
+        val out = ArrayList<String>(2)
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) out += LocationManager.GPS_PROVIDER
         } catch (_: Exception) {
-            null
         }
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) out += LocationManager.NETWORK_PROVIDER
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun newestLastKnown(providers: List<String>): Location? {
+        var best: Location? = null
+        val candidates = LinkedHashSet<String>(providers)
+        candidates += LocationManager.PASSIVE_PROVIDER
+        for (provider in candidates) {
+            val location = try {
+                locationManager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val age = System.currentTimeMillis() - location.time
+            if (age !in 0..LAST_KNOWN_MAX_AGE_MS) continue
+            if (best == null || location.time > best.time) best = location
+        }
+        return best
     }
 
     @SuppressLint("MissingPermission")
     private fun requestUpdates() {
-        val provider = bestProvider() ?: return
-        try {
-            locationManager.requestLocationUpdates(provider, intervalMs, 0f, listener, Looper.getMainLooper())
-        } catch (_: SecurityException) {
-            running = false
-        } catch (_: Exception) {
-            // Some watches/phones throw when a provider disappears; a restart is tried on the next tick.
+        handler.removeCallbacks(retryRunnable)
+        val providers = enabledProviders()
+        if (providers.isEmpty()) {
+            // Providers can appear a moment later (for example right after boot or a settings change).
+            handler.postDelayed(retryRunnable, PROVIDER_RETRY_MS)
+            return
+        }
+        var registered = false
+        for (provider in providers) {
+            try {
+                locationManager.requestLocationUpdates(provider, intervalMs, 0f, listener, Looper.getMainLooper())
+                registered = true
+            } catch (_: SecurityException) {
+                running = false
+                return
+            } catch (_: Exception) {
+                // Some phones throw when a provider disappears; the other provider still works.
+            }
+        }
+        if (!registered) {
+            handler.removeCallbacks(retryRunnable)
+            handler.postDelayed(retryRunnable, PROVIDER_RETRY_MS)
         }
     }
 
@@ -144,6 +204,7 @@ class PhoneLocationTracker(
         if (restartScheduled) return
         restartScheduled = true
         // Debounce provider changes and interval switches so we do not thrash the GPS chip.
+        handler.removeCallbacks(restartRunnable)
         handler.postDelayed(restartRunnable, 400L)
     }
 
@@ -153,5 +214,6 @@ class PhoneLocationTracker(
         const val MOVING_DISTANCE_METERS = 3.0
         const val STILL_AFTER_MS = 15_000L
         const val LAST_KNOWN_MAX_AGE_MS = 5L * 60L * 1000L
+        const val PROVIDER_RETRY_MS = 2_000L
     }
 }

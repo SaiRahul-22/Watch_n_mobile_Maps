@@ -13,10 +13,20 @@ Target watch: **Oppo Watch 46mm (OW19W8 / OW19W12), Wear OS 2.21, Android 9 (API
 
 The GitHub Release has both signed APKs:
 
-- **Phone APK:** [WatchMaps-Phone-1.0.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.0.0/WatchMaps-Phone-1.0.0.apk)
-- **Watch APK:** [WatchMaps-Watch-1.0.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.0.0/WatchMaps-Watch-1.0.0.apk)
+- **Phone APK:** [WatchMaps-Phone-1.1.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.1.0/WatchMaps-Phone-1.1.0.apk)
+- **Watch APK:** [WatchMaps-Watch-1.1.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.1.0/WatchMaps-Watch-1.1.0.apk)
 
-Release page: <https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/tag/v1.0.0>
+Release page: <https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/tag/v1.1.0>
+
+### What changed in 1.1.0
+
+- **Faster location fix:** the phone requests GPS and the network provider together and uses the newest last-known fix from any provider. This fixes the location button that stayed on "Looking for a GPS fix..." indoors.
+- **Routing error fixed:** a route no longer starts from the world map center (which gave HTTP 400). If there is no fix yet, the app waits for one instead of failing.
+- **Search suggestions:** places appear as you type. Pick one to see walking time and distance on the phone, and the route preview is sent to the watch.
+- **Watch link sign:** the watch always shows a green **PHONE CONNECTED** or grey **PHONE NOT CONNECTED** badge at the top.
+- **Watch route preview:** before you tap Start, the watch shows the route line, destination, distance and walking time.
+- **Faster zoom:** more tile download threads and a larger in-memory tile cache on the phone map.
+- **Clearer errors:** a place with no walking route says "No walking route found to this place." instead of a raw HTTP code.
 
 Nothing is published on Google Play. Both apps are sideloaded.
 
@@ -27,7 +37,7 @@ Do these steps in order. Keep the phone and the watch close to each other.
 ### 1. Install the phone app
 
 1. On the Android phone, open the phone APK link above.
-2. Download `WatchMaps-Phone-1.0.0.apk`.
+2. Download `WatchMaps-Phone-1.1.0.apk`.
 3. Open the downloaded file. If Android asks, allow "Install unknown apps" for the browser or file manager.
 4. Install and open **Watch Maps**.
 5. Allow **Location** when the app asks. You can say "Not now" and still use the map and search. Tap the round location button later to ask again.
@@ -43,9 +53,9 @@ Do these steps in order. Keep the phone and the watch close to each other.
 ### 3. Install the watch app with Wear Installer 2
 
 1. On the phone, install **Wear Installer 2** (by Malcolm Bryant) from the Play Store, or use its APK if you already have it.
-2. On the computer or phone, download `WatchMaps-Watch-1.0.0.apk` from the watch APK link above and put it on the phone.
+2. On the computer or phone, download `WatchMaps-Watch-1.1.0.apk` from the watch APK link above and put it on the phone.
 3. Open **Wear Installer 2**, follow its setup steps, and enter the watch IP address and port **5555**. The watch and phone must be on the same Wi-Fi.
-4. Select `WatchMaps-Watch-1.0.0.apk` and install it to the watch.
+4. Select `WatchMaps-Watch-1.1.0.apk` and install it to the watch.
 5. On the watch, find **Watch Maps** in the app list and open it.
 6. When the watch asks for **Location**, allow it. This is optional. The watch uses its GPS only as a fallback when the phone has no fresh location. If you say no, everything else still works.
 
@@ -54,7 +64,7 @@ Do these steps in order. Keep the phone and the watch close to each other.
 1. Make sure the watch is paired with the phone with the Wear OS app. The Wear OS data layer uses Bluetooth or Wi-Fi; both is fine.
 2. Open **Watch Maps on the phone**. It must stay in the foreground during a journey.
 3. Look at the pill at the top of the phone map. It changes from **Watch not connected** to **Watch connected** when the watch app is open and the data layer link works.
-4. Open **Watch Maps on the watch**. Within a few seconds the watch shows the map around the phone, and the yellow "PHONE NOT CONNECTED" badge disappears.
+4. Open **Watch Maps on the watch**. Within a few seconds the watch shows the map around the phone, and the top badge changes from grey **PHONE NOT CONNECTED** to green **PHONE CONNECTED**.
 
 If the link does not connect:
 
@@ -70,9 +80,10 @@ If the link does not connect:
 
 - **Map:** dark full-screen OpenStreetMap map. Drag to pan, pinch to zoom. The map follows you until you drag it away.
 - **Round location button (bottom right):** centers the map on the phone location. Asks for Android 9-style runtime location permission when needed. If permission is blocked, it opens a dialog with a button to Android Settings.
-- **Search button (bottom left):** type a place or address and press **Search** (or the keyboard search key). Nominatim results appear in a list.
-  - Tap a result to plan a walking route. The map zooms to the route and shows an overview with distance and normal walking time.
-  - Tap **Start** to begin navigation. The watch receives the route and starts following you.
+- **Search button (bottom left):** type a place or address. Suggestions from Nominatim appear under the field as you type (after a short pause). Press **Search** or the keyboard search key for a full search.
+  - Tap a suggestion or result to plan a walking route. The map zooms to the route and the bottom card shows distance and normal walking time.
+  - The preview route, distance and time are sent to the watch right away, so the watch shows the route line and can follow it.
+  - Tap **Start** on the phone to begin live navigation on both devices.
   - Tap the star to save a place. Saved and recent places appear when the search field is empty.
 - **During navigation:** the bottom card shows the next turn, distance to it, distance left and time left. If you move more than 40 m off the route, the phone asks OSRM for a new route (at most once every 15 s). If the request fails, the old route stays on screen and the phone tries again later.
 - **Arrival:** when you are within 25 m of the destination, the phone shows **Arrived** and the watch shows **Trip complete**. Tap **Done** on the phone to clear the route. The watch keeps the last map and route if the link drops. It clears the route only when the phone sends a stopped state.
@@ -84,9 +95,11 @@ If the link does not connect:
 - **Map:** full-screen dark map, drawn on a Compose `Canvas`. Drag to pan. The camera follows the user while follow mode is on.
 - **`+` / `−` buttons (top right):** zoom in and zoom out. Targets are 50 dp, easy to press on the 1.91 inch screen.
 - **`◎` button (top right, below zoom):** re-center on the user and turn follow mode back on.
-- **Top left:** next-turn card (next instruction, distance to turn, and notes such as "Re-routing..." or "Phone offline: using saved route"). In the idle state it is hidden.
+- **Top left, link badge:** green dot and **PHONE CONNECTED** when the phone app is linked, grey dot and **PHONE NOT CONNECTED** when it is not.
+- **Top left, next-turn card:** next instruction, distance to turn, and notes such as "Re-routing..." or "Phone offline: using saved route". Hidden when idle.
 - **Bottom:** distance left, time left, destination, and the map attribution. The attribution **© OpenStreetMap contributors** is always visible.
-- **Yellow "PHONE NOT CONNECTED" badge:** shown when no state message has arrived for 10 s. The last map, route line, marker, next turn and summary stay on screen. Cached tiles remain visible and panning/zooming still works.
+- **Route preview:** after you pick a place on the phone, the watch fits the whole route on screen and shows its distance, walking time and destination with "Route ready · Start on phone".
+- **Grey PHONE NOT CONNECTED badge:** shown when no state message has arrived for 10 s. The last map, route line, marker, next turn and summary stay on screen. Cached tiles remain visible and panning/zooming still works.
 - **When the watch screen turns off or the app goes to the background:** the watch stops its ticker, tile requests, GPS fallback and UI updates. It reconnects when it is visible again.
 - **When the phone app goes to the background:** the phone stops GPS, network monitoring, heartbeats and watch answers. The watch shows **PHONE NOT CONNECTED** after 10 s and keeps the last view. Bring the phone app back to the foreground to continue.
 
@@ -110,9 +123,9 @@ Key rules:
 - **Tiles are requested by z/x/y only for tiles currently visible on the watch.** The watch checks its disk cache first. A tile already on disk is never requested again. If a tile is still missing, the watch retries after 8 s while the phone link is up.
 - **The watch disk cache** is `filesDir/tiles/z/x/y.tile`, up to 48 MB, least-recently-used eviction. Decoded tiles are held in memory (up to 36 tiles) only for drawing.
 - **Pre-send at navigation start:** when the user taps **Start**, the phone checks tiles that are **already in its own tile cache** along the route corridor (zooms 14–18, sampled about every 80 m, at most 160 tiles) and sends those to the watch over channels. It does **not** download new tiles ahead of time. OpenStreetMap's tile usage policy forbids bulk prefetching. Missing tiles are fetched on demand as you move.
-- **Route delivery:** the phone sends the route over a channel when navigation starts, on re-route, and whenever the watch asks. The watch accepts a route only when its version matches the `routeVersion` in the latest state message. If a channel beats the state message, the watch asks again; nothing is lost.
+- **Route delivery:** the phone sends the route over a channel when you pick a destination (preview), when navigation starts, on re-route, and whenever the watch asks. The watch accepts a route only when its version matches the `routeVersion` in the latest state message. If a channel beats the state message, the watch asks again; nothing is lost.
 - **Route line and user marker:** the phone sends the route once as a list of points. The watch draws the line and moves the user marker itself on every state update (every 2–5 s while moving).
-- **Phone GPS is the main source. Watch GPS is only a fallback.** The state includes `locationSource` (`phone` or `watch`) and `locationAtMs`. The watch starts its own GPS only while navigating, while the phone link is up, and when the phone fix is older than 10 s, missing, or already coming from the watch. The phone accepts a watch fix only when its own phone fix is older than 8 s and the watch fix is no older than 30 s. When the phone GPS is fresh again, the watch GPS stops.
+- **Phone location is the main source: GPS and the network provider run together, and the newest last-known fix is used at start. Watch GPS is only a fallback.** The state includes `locationSource` (`phone` or `watch`) and `locationAtMs`. The watch starts its own GPS only while navigating, while the phone link is up, and when the phone fix is older than 10 s, missing, or already coming from the watch. The phone accepts a watch fix only when its own phone fix is older than 8 s and the watch fix is no older than 30 s. When the phone GPS is fresh again, the watch GPS stops.
 - **Battery:** the phone requests GPS every 2 s while moving and slows to every 5 s after 15 s still. Both apps stop active work when they are not visible. No background location service, no foreground service, no wake locks.
 - **Offline:** the watch has no internet permission. If the phone has no internet, the phone still talks to the watch over the local data layer, keeps the current route and cached tiles, and shows a note when navigation is running. Re-routing needs the routing server. If it fails, the old route stays and the phone retries after its cooldown.
 
@@ -121,7 +134,7 @@ Key rules:
 | Service | Used for | Cost / key | Rules followed |
 | --- | --- | --- | --- |
 | **osmdroid 6.1.20 + OpenStreetMap raster tiles** (`tile.openstreetmap.org`) | Phone map and watch tiles | Free, no key | Real app User-Agent, one tile request at a time on the watch-tile path, on-demand tiles only, no bulk prefetch, disk caching, visible "© OpenStreetMap contributors" attribution on both maps, no Google Maps SDK. |
-| **OpenStreetMap Nominatim** (`nominatim.openstreetmap.org/search`) | Place search on the phone | Free, no key | Explicit Search button only (no autocomplete), real User-Agent with app version and contact URL, one request at a time, at least 1.1 s between requests, results cached for 14 days in memory and on disk (up to 24 queries). |
+| **OpenStreetMap Nominatim** (`nominatim.openstreetmap.org/search`) | Place search and as-you-type suggestions on the phone | Free, no key | Suggestions wait for a 0.5 s typing pause, real User-Agent with app version and contact URL, one request at a time, at least 1.1 s between requests, results cached for 14 days in memory and on disk (up to 24 queries). Light personal use only. |
 | **FOSSGIS OSRM walking profile** (`routing.openstreetmap.de/routed-foot`) | Walking route and re-route on the phone | Free, no key | One request at a time, at least 1.1 s apart, small in-memory route cache (16 entries), failures handled without crashing, retries only on later GPS fixes with a 15 s cooldown. |
 
 ### Why osmdroid + OSM raster tiles, not MapLibre + OpenFreeMap
@@ -168,13 +181,13 @@ The trade-off is that raster tiles are fixed-style and larger over the network t
   - tile cache: put/get, oversized and empty rejection, LRU eviction, corrupt cache file handling, clear, rate-limiter spacing.
 - `./gradlew :phone:assembleRelease :watch:assembleRelease` — **BUILD SUCCESSFUL**.
 - Both release APKs were checked with `aapt2 dump badging` and `apksigner verify`:
-  - Phone: `com.sairahul.watchmaps`, versionCode 1, versionName 1.0.0, minSdk 26, targetSdk 34.
-  - Watch: `com.sairahul.watchmaps`, versionCode 1, versionName 1.0.0, minSdk 25, targetSdk 28. Its merged manifest has **no INTERNET permission**.
+  - Phone: `com.sairahul.watchmaps`, versionCode 2, versionName 1.1.0, minSdk 26, targetSdk 34.
+  - Watch: `com.sairahul.watchmaps`, versionCode 2, versionName 1.1.0, minSdk 25, targetSdk 28. Its merged manifest has **no INTERNET permission**.
   - Both verify with APK Signature Scheme v2 and the **same signer certificate** (SHA-256 `4bd910acc219e8eadb710d16faef365bca709c5fb910de6cb7fc31eddce61862`).
 
 ### Not tested — needs your real phone and watch
 
-I could not test on a real Oppo Watch 46mm or a real Android phone. No emulator with Wear OS 2.21 and the Wear OS companion was available in the cloud. These items still need a real-device check:
+I could not test on a real Oppo Watch 46mm or a real Android phone. The 1.1.0 fixes (faster location, suggestions, preview route on the watch, watch green/grey badge, faster tile loading) also need a real-device check. No emulator with Wear OS 2.21 and the Wear OS companion was available in the cloud. These items still need a real-device check:
 
 - Installing both APKs with Wear Installer 2 over ADB on port 5555.
 - Wear OS 2.21 data layer pairing: `Watch connected` pill, state heartbeats, tile channels, route channels and reconnects.
@@ -236,7 +249,7 @@ Requirements: JDK 17, Android SDK with platform 34 and build-tools 34.0.0, and `
 # watch/build/outputs/apk/release/watch-release.apk
 ```
 
-The GitHub Actions workflow `.github/workflows/build-release.yml` runs the same tests and builds on every push to `main`. It copies the APKs to `WatchMaps-Phone-1.0.0.apk` and `WatchMaps-Watch-1.0.0.apk` and publishes or updates the `v1.0.0` GitHub Release.
+The GitHub Actions workflow `.github/workflows/build-release.yml` runs the same tests and builds on every push to `main`. It copies the APKs to `WatchMaps-Phone-1.1.0.apk` and `WatchMaps-Watch-1.1.0.apk` and publishes or updates the `v1.1.0` GitHub Release.
 
 ## Signing key and future updates
 

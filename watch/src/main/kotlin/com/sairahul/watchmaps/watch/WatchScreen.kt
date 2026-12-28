@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -63,6 +64,7 @@ private object WatchColors {
     val Muted = Color(0xFF9FB0C7)
     val Accent = Color(0xFF4FC3F7)
     val Green = Color(0xFF34D399)
+    val Grey = Color(0xFF9AA7B8)
     val Amber = Color(0xFFFFD54F)
     val Red = Color(0xFFFF8A80)
     val RedBg = Color(0xE63A1D24)
@@ -201,30 +203,34 @@ fun WatchScreen(
             }
         }
 
-        // Top left: connection badge and next turn. Right side is kept free for the map buttons.
+        // Top left: phone connection badge and next turn. Right side is kept free for the map buttons.
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 66.dp, top = 8.dp)
         ) {
-            if (!state.phoneConnected) {
-                Box(
-                    modifier = Modifier
-                        .background(WatchColors.RedBg, RoundedCornerShape(50))
-                        .border(1.dp, WatchColors.Amber.copy(alpha = 0.65f), RoundedCornerShape(50))
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "PHONE NOT CONNECTED",
-                        color = WatchColors.Amber,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-                Spacer(Modifier.height(5.dp))
+            // Green dot + text when the phone app is linked, grey when it is not.
+            val connected = state.phoneConnected
+            val badgeColor = if (connected) WatchColors.Green else WatchColors.Grey
+            Row(
+                modifier = Modifier
+                    .background(Color(0xE60B1220), RoundedCornerShape(50))
+                    .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(50))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).background(badgeColor, CircleShape))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (connected) "PHONE CONNECTED" else "PHONE NOT CONNECTED",
+                    color = badgeColor,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
+            Spacer(Modifier.height(5.dp))
             when (val live = state.state) {
                 null -> Unit
                 else -> when {
@@ -303,7 +309,40 @@ fun WatchScreen(
                             Text("Watch GPS fallback", color = WatchColors.Muted, fontSize = 8.sp, maxLines = 1)
                         }
                     }
-                    else -> HintPill(if (state.phoneConnected) "Start navigation on your phone" else "Open Watch Maps on your phone")
+                    state.route != null -> {
+                        val route = state.route
+                        GlassCard {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = formatDistance(route.distanceMeters),
+                                    color = WatchColors.Text,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "  ·  ${formatDuration(route.durationSeconds)}",
+                                    color = WatchColors.Soft,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = live.destinationName ?: route.destinationName,
+                                color = WatchColors.Muted,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Route ready · Start on phone",
+                                color = WatchColors.Accent,
+                                fontSize = 8.5.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    else -> HintPill(if (state.phoneConnected) "Search a place on your phone" else "Open Watch Maps on your phone")
                 }
             }
             Spacer(Modifier.height(3.dp))
