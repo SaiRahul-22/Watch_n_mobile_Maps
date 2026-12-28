@@ -51,6 +51,8 @@ jobs:
             cat "${parts[@]}" > /tmp/source.tar.xz.b64
             base64 -d /tmp/source.tar.xz.b64 > /tmp/source.tar.xz
             tar -xJf /tmp/source.tar.xz -C .
+            # Keep the workflow that is already on the branch; the archive copy may be older.
+            git checkout -- .github/workflows/build-release.yml
             # The wrapper jar is generated here instead of being stored in the archive.
             if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
               gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
