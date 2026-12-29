@@ -30,15 +30,15 @@ import org.osmdroid.views.overlay.Polyline
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
-/** CARTO raster basemap with an explicit z/x/y URL template. */
-private class CartoTileSource(name: String, private val urlTemplate: String) : OnlineTileSourceBase(
+/** OpenStreetMap standard raster basemap with an explicit z/x/y URL template (no API key). */
+private class OsmTileSource(name: String, private val urlTemplate: String) : OnlineTileSourceBase(
     name,
     0,
     19,
     256,
     ".png",
-    arrayOf("https://a.basemaps.cartocdn.com/"),
-    "© OpenStreetMap contributors © CARTO"
+    arrayOf("https://tile.openstreetmap.org/"),
+    "© OpenStreetMap contributors"
 ) {
     override fun getTileURLString(pTileIndex: Long): String = String.format(
         Locale.US,
@@ -49,11 +49,8 @@ private class CartoTileSource(name: String, private val urlTemplate: String) : O
     )
 }
 
-/** CARTO dark basemap: clean roads and labels on a dark background, like a night navigation map. */
-private val darkSource = CartoTileSource("CARTO-Dark", Net.TILE_DARK_URL)
-
-/** CARTO Voyager basemap for the light mode. */
-private val lightSource = CartoTileSource("CARTO-Voyager", Net.TILE_LIGHT_URL)
+/** One tile source for both themes. Dark mode inverts the tiles on the device with a color filter. */
+private val osmSource = OsmTileSource("OSM-Standard", Net.TILE_LIGHT_URL)
 
 /**
  * osmdroid map for the phone. Pan and pinch work with touch. The camera follows the user
@@ -77,7 +74,8 @@ fun PhoneMap(
         modifier = modifier,
         factory = { ctx ->
             MapView(ctx).apply {
-                setTileSource(if (state.darkMode) darkSource else lightSource)
+                setTileSource(osmSource)
+                mapOverlay.setColorFilter(if (state.darkMode) org.osmdroid.views.overlay.TilesOverlay.INVERT_COLORS else null)
                 setTilesScaledToDpi(true)
                 setMultiTouchControls(true)
                 setBuiltInZoomControls(false)
@@ -111,11 +109,12 @@ fun PhoneMap(
         update = { map ->
             map.setUseDataConnection(state.networkAvailable)
 
-            val wantedSource = if (state.darkMode) darkSource else lightSource
-            if (map.tileProvider.tileSource.name() != wantedSource.name()) {
-                map.setTileSource(wantedSource)
-                map.invalidate()
+            if (map.tileProvider.tileSource.name() != osmSource.name()) {
+                map.setTileSource(osmSource)
             }
+            map.mapOverlay.setColorFilter(
+                if (state.darkMode) org.osmdroid.views.overlay.TilesOverlay.INVERT_COLORS else null
+            )
 
             // Rebuild only the overlays we own. The tile overlay stays untouched.
             map.overlays.removeAll { it is Polyline || it is Marker }

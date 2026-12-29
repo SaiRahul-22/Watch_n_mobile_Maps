@@ -49,7 +49,7 @@ data class WatchUiState(
 class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallbacks, WatchLanCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_watch", Application.MODE_PRIVATE)
     private val routeFile = File(app.filesDir, "last_route.json")
-    private val tileCache = TileCache(File(app.filesDir, "tiles_carto"), maxBytes = WATCH_CACHE_BYTES)
+    private val tileCache = TileCache(File(app.filesDir, "tiles_osm"), maxBytes = WATCH_CACHE_BYTES)
 
     private val _ui = MutableStateFlow(restore())
     val ui: StateFlow<WatchUiState> = _ui.asStateFlow()

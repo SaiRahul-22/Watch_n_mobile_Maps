@@ -129,6 +129,13 @@ fun WatchScreen(
         Paint().apply {
             isAntiAlias = true
             isFilterBitmap = true
+            // OSM tiles are light. Invert them on the watch for a dark night map.
+            colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f
+            )))
         }
     }
     val dragModifier = Modifier.pointerInput(Unit) {
@@ -355,7 +362,7 @@ fun WatchScreen(
             }
             Spacer(Modifier.height(3.dp))
             Text(
-                text = "© OpenStreetMap contributors © CARTO",
+                text = "© OpenStreetMap contributors",
                 color = WatchColors.Soft,
                 fontSize = 8.sp,
                 maxLines = 1,

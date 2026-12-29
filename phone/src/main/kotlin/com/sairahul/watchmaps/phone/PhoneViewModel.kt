@@ -97,7 +97,7 @@ data class PhoneUiState(
 class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallbacks, LanPhoneCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_phone", Application.MODE_PRIVATE)
     private val http = Net.httpClient()
-    private val tileStore = TileStore(File(app.filesDir, "watch_tiles_carto"), http)
+    private val tileStore = TileStore(File(app.filesDir, "watch_tiles_osm"), http)
     private val searchClient = PhotonClient(http, prefs)
     private val osrm = OsrmClient(http)
     private val networkMonitor = NetworkMonitor(app)

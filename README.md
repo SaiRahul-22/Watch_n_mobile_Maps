@@ -11,13 +11,13 @@ Target watch: **Oppo Watch 46mm (OW19W8 / OW19W12), Wear OS 2.21, Android 9 (API
 
 ## Download the APKs
 
-- **Phone APK:** [WatchMaps-Phone-1.2.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.2.0/WatchMaps-Phone-1.2.0.apk)
-- **Watch APK:** [WatchMaps-Watch-1.2.0.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.2.0/WatchMaps-Watch-1.2.0.apk)
-- Release page: <https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/tag/v1.2.0>
+- **Phone APK:** [WatchMaps-Phone-1.2.1.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.2.1/WatchMaps-Phone-1.2.1.apk)
+- **Watch APK:** [WatchMaps-Watch-1.2.1.apk](https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/download/v1.2.1/WatchMaps-Watch-1.2.1.apk)
+- Release page: <https://github.com/SaiRahul-22/Watch_n_mobile_Maps/releases/tag/v1.2.1>
 
-### What changed in 1.2.0
+### What changed in 1.2.1
 
-- **New map look:** CARTO dark and light basemaps (OpenStreetMap data) instead of inverted OSM tiles. The map now looks like a modern navigation map, not a distorted photo negative.
+- **Map fixed (1.2.1):** standard OpenStreetMap tiles with no API key. CARTO tiles now show "API KEY REQUIRED", so they were replaced. Dark mode inverts the tiles on the device.
 - **Theme button and location button:** a floating sun/moon button switches dark and light mode. The round current-location button centers the map on you.
 - **Search bar with suggestions:** a search bar sits at the top. Photon suggests places as you type and tolerates small spelling mistakes. Suggestions are biased to places near you. Saved and recent places are also shown.
 - **Car, Bike and Walk buttons:** every destination shows all three modes with their time. Tap a mode to switch. Routes come from the FOSSGIS OSRM car, bike and foot profiles.
@@ -30,14 +30,14 @@ Target watch: **Oppo Watch 46mm (OW19W8 / OW19W12), Wear OS 2.21, Android 9 (API
 
 ### 1. Install the phone app
 
-1. Download `WatchMaps-Phone-1.2.0.apk` on the Android phone and install it. Allow "Install unknown apps" if Android asks.
+1. Download `WatchMaps-Phone-1.2.1.apk` on the Android phone and install it. Allow "Install unknown apps" if Android asks.
 2. Open **Watch Maps** and allow **Location**.
 
 ### 2. Install the watch app
 
 1. On the watch, enable Developer options and **ADB debugging** (Settings → System → About → tap Build number 7 times).
 2. Connect the watch to the **same Wi-Fi network** as the phone and turn on **Debug over Wi-Fi** (default port 5555).
-3. On the phone, open **Wear Installer 2**, enter the watch IP address and port 5555, choose `WatchMaps-Watch-1.2.0.apk` and install it.
+3. On the phone, open **Wear Installer 2**, enter the watch IP address and port 5555, choose `WatchMaps-Watch-1.2.1.apk` and install it.
 4. Open **Watch Maps** on the watch. It does **not** ask for location permission.
 
 ### 3. How the watch and phone connect
@@ -85,7 +85,7 @@ If they do not connect:
 | Tile | Message `/wm/tile_request`, channel `/wm/tile/z/x/y/requestId` | `TILE z/x/y` reply, image bytes |
 | Route | Channel `/wm/route/version/requestId` | `ROUTE version` reply, JSON `RouteData` |
 
-- Tiles are requested only for tiles visible on the watch and are cached on the watch disk (`filesDir/tiles_carto`, up to 48 MB). A cached tile is never requested again.
+- Tiles are requested only for tiles visible on the watch and are cached on the watch disk (`filesDir/tiles_osm`, up to 48 MB). A cached tile is never requested again.
 - The phone only runs the LAN server and the Wear bridge while its UI is visible.
 - The watch uses `INTERNET` permission only for the local Wi-Fi link to the phone on the same network. It never downloads tiles, search results or routes from the internet itself.
 
@@ -93,7 +93,7 @@ If they do not connect:
 
 | Service | Used for | Notes |
 | --- | --- | --- |
-| **CARTO basemaps** (`basemaps.cartocdn.com`) | Dark (`dark_all`) and light (`rastertiles/voyager`) map tiles on the phone, and `dark_all` tiles on the watch | Built from OpenStreetMap data. Attribution "© OpenStreetMap contributors © CARTO" on both maps. Free public service, no key. |
+| **OpenStreetMap tiles** (`tile.openstreetmap.org`) | Map tiles on the phone and tiles sent to the watch | Attribution "© OpenStreetMap contributors" on both maps. Free, no API key. Dark mode uses a color filter on the device. Requests use a clear app User-Agent. |
 | **Photon** (`photon.komoot.io`) | Search and as-you-type suggestions | OpenStreetMap geocoder. Allows autocomplete and fuzzy spelling. Requests are debounced (350 ms), one at a time, cached for 14 days on the phone. Sends the query and, when known, a location bias. |
 | **FOSSGIS OSRM** (`routing.openstreetmap.de`) | Car (`routed-car`), Bike (`routed-bike`) and Walk (`routed-foot`) routes | One request at a time, at least 1.1 s apart, cached in memory. Times are normal estimates, not live traffic. No Google Maps, no paid keys, no fake live traffic. |
 
@@ -116,7 +116,7 @@ The watch has **no** location permission.
 
 ## Signing and updates
 
-`keystore/watchmaps-release.jks` is a public demo signing key for this personal project. Both APKs are signed with the same key, so 1.2.0 installs as an update over 1.1.0. Do not use this key for a published app.
+`keystore/watchmaps-release.jks` is a public demo signing key for this personal project. Both APKs are signed with the same key, so 1.2.1 installs as an update over 1.2.0 and 1.1.0. Do not use this key for a published app.
 
 ## Build from source
 
@@ -125,4 +125,4 @@ The watch has **no** location permission.
 ./gradlew :phone:assembleRelease :watch:assembleRelease
 ```
 
-Outputs: `phone/build/outputs/apk/release/phone-release.apk` and `watch/build/outputs/apk/release/watch-release.apk`. The GitHub Actions workflow tests, builds and publishes release `v1.2.0` on each push to `main`.
+Outputs: `phone/build/outputs/apk/release/phone-release.apk` and `watch/build/outputs/apk/release/watch-release.apk`. The GitHub Actions workflow tests, builds and publishes release `v1.2.1` on each push to `main`.

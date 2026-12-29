@@ -6,13 +6,13 @@ import java.util.concurrent.TimeUnit
 /** Network endpoints and the single User-Agent used for every OpenStreetMap service. */
 object Net {
     const val USER_AGENT =
-        "WatchMaps/1.2 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
+        "WatchMaps/1.2.1 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
 
-    /** CARTO basemaps, built from OpenStreetMap data. Dark theme for the default night map. */
-    const val TILE_DARK_URL = "https://basemaps.cartocdn.com/dark_all/%d/%d/%d.png"
+    /** Standard OpenStreetMap tiles. Free, no API key. Dark mode inverts these on the device. */
+    const val TILE_LIGHT_URL = "https://tile.openstreetmap.org/%d/%d/%d.png"
 
-    /** CARTO Voyager basemap for the light day theme. */
-    const val TILE_LIGHT_URL = "https://basemaps.cartocdn.com/rastertiles/voyager/%d/%d/%d.png"
+    /** Same OSM tiles for the tile store sent to the watch. */
+    const val TILE_DARK_URL = TILE_LIGHT_URL
 
     /** Photon geocoder: allows as-you-type suggestions and tolerates small typos. */
     const val PHOTON_SEARCH = "https://photon.komoot.io/api/"

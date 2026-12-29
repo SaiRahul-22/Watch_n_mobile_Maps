@@ -401,7 +401,7 @@ private fun RoundMapButton(symbol: String, description: String, accent: Boolean,
 private fun Attribution(onClick: () -> Unit) {
     val c = LocalPalette.current
     Text(
-        text = "© OpenStreetMap contributors © CARTO",
+        text = "© OpenStreetMap contributors",
         color = c.text,
         fontSize = 10.sp,
         modifier = Modifier
