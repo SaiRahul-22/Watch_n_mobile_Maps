@@ -10,7 +10,6 @@ import com.sairahul.watchmaps.shared.RouteCodec
 import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.StateCodec
 import com.sairahul.watchmaps.shared.TileKey
-import com.sairahul.watchmaps.shared.WatchLocationCodec
 import com.sairahul.watchmaps.shared.Wire
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +22,6 @@ data class WatchNode(val id: String, val name: String)
 interface PhoneBridgeCallbacks {
     fun onWatchHello(nodeId: String)
     fun onTileRequest(nodeId: String, key: TileKey)
-    fun onWatchLocation(location: com.sairahul.watchmaps.shared.WatchLocation)
     fun onRouteRequest(nodeId: String)
 }
 
@@ -85,10 +83,6 @@ class WearPhoneBridge(
             Wire.PATH_TILE_REQUEST -> {
                 val key = TileKey.parse(String(event.data, Charsets.UTF_8)) ?: return
                 callbacks.onTileRequest(event.sourceNodeId, key)
-            }
-            Wire.PATH_WATCH_LOCATION -> {
-                val fix = WatchLocationCodec.decode(event.data) ?: return
-                callbacks.onWatchLocation(fix)
             }
             Wire.PATH_ROUTE_REQUEST -> callbacks.onRouteRequest(event.sourceNodeId)
         }

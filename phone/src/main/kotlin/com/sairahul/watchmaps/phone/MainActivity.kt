@@ -40,11 +40,13 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
 
         setContent {
             val state by viewModel.ui.collectAsStateWithLifecycle()
-            WatchMapsTheme {
+            LaunchedEffect(state.darkMode) {
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !state.darkMode
+            }
+            WatchMapsTheme(dark = state.darkMode) {
                 LaunchedEffect(Unit) { viewModel.maybeAskPermissionOnFirstRun() }
                 PhoneRoot(
                     state = state,
@@ -55,6 +57,8 @@ class MainActivity : ComponentActivity() {
                     onSelectPlace = { place, originFallback -> viewModel.selectPlace(place, originFallback) },
                     onToggleSaved = viewModel::toggleSaved,
                     onMyLocation = viewModel::myLocation,
+                    onToggleDarkMode = viewModel::toggleDarkMode,
+                    onSelectMode = viewModel::setMode,
                     onUserPanned = viewModel::onUserMapPanned,
                     onUserZoomed = viewModel::onUserMapZoomed,
                     onStartNavigation = viewModel::startNavigation,

@@ -122,7 +122,13 @@ data class RouteProgress(
     val remainingMeters: Double,
     val remainingSeconds: Double,
     val nextTurnText: String?,
-    val nextTurnDistanceMeters: Double?
+    val nextTurnDistanceMeters: Double?,
+    val nextTurnType: String = "",
+    val nextTurnModifier: String = "",
+    val nextTurnName: String = "",
+    /** The maneuver after the next one, for a "Then ..." line. Null when none is left. */
+    val thenTurnText: String? = null,
+    val thenTurnModifier: String? = null
 )
 
 object RouteProjector {
@@ -188,6 +194,10 @@ object RouteProjector {
             nextText = nextStep.instruction
             nextDist = (nextStep.cumulativeStartMeters - bestAlong).coerceAtLeast(0.0)
         }
+        val thenStep = nextStep?.let { step ->
+            val index = route.steps.indexOf(step)
+            if (index >= 0) route.steps.getOrNull(index + 1) else null
+        }
 
         return RouteProgress(
             distanceFromRouteMeters = Math.sqrt(bestDistSq),
@@ -196,7 +206,12 @@ object RouteProjector {
             remainingMeters = remainingMeters.coerceAtLeast(0.0),
             remainingSeconds = remainingSeconds.coerceAtLeast(0.0),
             nextTurnText = nextText,
-            nextTurnDistanceMeters = nextDist
+            nextTurnDistanceMeters = nextDist,
+            nextTurnType = nextStep?.type.orEmpty(),
+            nextTurnModifier = nextStep?.modifier.orEmpty(),
+            nextTurnName = nextStep?.name.orEmpty(),
+            thenTurnText = thenStep?.instruction,
+            thenTurnModifier = thenStep?.modifier
         )
     }
 

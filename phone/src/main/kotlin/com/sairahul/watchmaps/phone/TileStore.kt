@@ -41,7 +41,7 @@ class TileStore(
             cache.get(key)?.let { return@withLock it }
             val wait = limiter.reserveDelayMs()
             if (wait > 0) delay(wait)
-            val url = String.format(Locale.US, Net.TILE_URL, key.z, key.x, key.y)
+            val url = String.format(Locale.US, Net.TILE_DARK_URL, key.z, key.x, key.y)
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", Net.USER_AGENT)

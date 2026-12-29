@@ -9,9 +9,9 @@ import com.sairahul.watchmaps.shared.LiveState
 import com.sairahul.watchmaps.shared.NavAction
 import com.sairahul.watchmaps.shared.RerouteDecider
 import com.sairahul.watchmaps.shared.RouteData
+import com.sairahul.watchmaps.shared.RouteProgress
 import com.sairahul.watchmaps.shared.RouteProjector
 import com.sairahul.watchmaps.shared.TileKey
-import com.sairahul.watchmaps.shared.WatchLocation
 import com.sairahul.watchmaps.shared.bearingDegrees
 import com.sairahul.watchmaps.shared.haversineMeters
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +41,7 @@ data class PhoneUiState(
     val locationPermissionGranted: Boolean = false,
     val showPermissionDialog: Boolean = false,
     val permissionPermanentlyDenied: Boolean = false,
+    val darkMode: Boolean = true,
     val userLocation: LatLon? = null,
     val userBearing: Float? = null,
     val locationSource: String? = null,
@@ -48,11 +49,16 @@ data class PhoneUiState(
     val networkAvailable: Boolean = true,
     val watchConnected: Boolean = false,
     val watchName: String? = null,
+    /** "Wi-Fi", "Bluetooth/Wi-Fi" or "Wear + Wi-Fi". Null when no watch is linked. */
+    val watchTransport: String? = null,
     val mapCenter: LatLon? = null,
     val mapZoom: Double = 3.0,
     val focusRequest: FocusRequest? = null,
     val destination: SearchResult? = null,
     val route: RouteData? = null,
+    val mode: TravelMode = TravelMode.FOOT,
+    /** Routes already loaded for each travel mode for the current destination. */
+    val modeRoutes: Map<TravelMode, RouteData> = emptyMap(),
     val status: NavStatus = NavStatus.IDLE,
     val routingInProgress: Boolean = false,
     val routingError: String? = null,
@@ -60,6 +66,10 @@ data class PhoneUiState(
     val offRoute: Boolean = false,
     val nextTurnText: String? = null,
     val nextTurnDistanceMeters: Double? = null,
+    val nextTurnType: String? = null,
+    val nextTurnModifier: String? = null,
+    val thenTurnText: String? = null,
+    val thenTurnModifier: String? = null,
     val distanceRemainingMeters: Double? = null,
     val etaSeconds: Double? = null,
     val message: String? = null,
@@ -80,19 +90,21 @@ data class PhoneUiState(
  *
  * Battery rules: GPS, the watch connection ticker, network monitoring and watch
  * communication only run between onUiVisible() and onUiHidden(). The phone app does no
- * background location work. If the phone app goes to the background, the watch sees the
- * link go quiet and shows its "phone not connected" mark while keeping the last map/route.
+ * background location work. The watch links over the Wear OS data layer (Bluetooth or
+ * Wi-Fi with Google Play services) and, when that is not available, over the same Wi-Fi
+ * network through a small local socket link.
  */
-class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallbacks {
+class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallbacks, LanPhoneCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_phone", Application.MODE_PRIVATE)
     private val http = Net.httpClient()
-    private val tileStore = TileStore(File(app.filesDir, "tiles"), http)
-    private val searchClient = NominatimClient(http, prefs)
+    private val tileStore = TileStore(File(app.filesDir, "watch_tiles_carto"), http)
+    private val searchClient = PhotonClient(http, prefs)
     private val osrm = OsrmClient(http)
     private val networkMonitor = NetworkMonitor(app)
 
     private val _ui = MutableStateFlow(
         PhoneUiState(
+            darkMode = prefs.getBoolean(KEY_DARK_MODE, true),
             recentPlaces = SearchResult.listFromJson(prefs.getString(KEY_RECENT, null)),
             savedPlaces = SearchResult.listFromJson(prefs.getString(KEY_SAVED, null))
         )
@@ -100,12 +112,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     val ui: StateFlow<PhoneUiState> = _ui.asStateFlow()
 
     private val wear = WearPhoneBridge(app, viewModelScope, this)
+    private val lanServer = LanPhoneServer(app, viewModelScope, this)
     private val tracker = PhoneLocationTracker(app) { location -> onPhoneFix(location) }
     private val networkJob: Job = viewModelScope.launch {
         networkMonitor.online.collect { online ->
             _ui.update { it.copy(networkAvailable = online) }
         }
     }
+
+    @Volatile
+    private var lanLastSeenAtMs = 0L
 
     private var visible = false
     private var tickerJob: Job? = null
@@ -126,6 +142,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         visible = true
         networkMonitor.start()
         wear.start()
+        lanServer.start()
         if (_ui.value.locationPermissionGranted) tracker.start()
         sendStateAsync()
         tickerJob?.cancel()
@@ -150,7 +167,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         tracker.stop()
         networkMonitor.stop()
         wear.stop()
-        _ui.update { it.copy(watchConnected = false) }
+        lanServer.stop()
+        lanLastSeenAtMs = 0L
+        _ui.update { it.copy(watchConnected = false, watchTransport = null) }
     }
 
     override fun onCleared() {
@@ -158,6 +177,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         tracker.stop()
         networkMonitor.stop()
         wear.stop()
+        lanServer.stop()
         networkJob.cancel()
         super.onCleared()
     }
@@ -203,6 +223,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
     }
 
+    // ---------------------------------------------------------------- appearance
+
+    fun toggleDarkMode() {
+        _ui.update { state ->
+            val dark = !state.darkMode
+            prefs.edit().putBoolean(KEY_DARK_MODE, dark).apply()
+            state.copy(darkMode = dark)
+        }
+    }
+
     // ---------------------------------------------------------------- location
 
     private fun onPhoneFix(location: Location) {
@@ -212,18 +242,6 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val bearing = if (location.hasBearing()) location.bearing else null
         val speed = if (location.hasSpeed()) location.speed else null
         onPositionUpdate(point, bearing, speed, "phone")
-    }
-
-    override fun onWatchLocation(location: WatchLocation) {
-        if (!visible) return
-        viewModelScope.launch(Dispatchers.Main.immediate) {
-            val now = System.currentTimeMillis()
-            // Phone GPS is the main source. Watch GPS is used only when the phone fix is stale.
-            if (now - lastPhoneFixAtMs < PHONE_FRESH_MS) return@launch
-            if (now - location.timeMs > WATCH_FIX_MAX_AGE_MS) return@launch
-            if (!location.position.isValid) return@launch
-            onPositionUpdate(location.position, location.bearingDegrees, location.speedMps, "watch")
-        }
     }
 
     private fun onPositionUpdate(point: LatLon, bearing: Float?, speed: Float?, source: String) {
@@ -308,14 +326,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     }
 
     /**
-     * As-you-type suggestions. The query is debounced, then sent through the same
-     * one-at-a-time, rate-limited and cached Nominatim client as an explicit search.
+     * As-you-type suggestions from Photon. The query is debounced, then sent through the
+     * one-at-a-time, rate-limited and cached client. The phone's location biases results
+     * to places near the user.
      */
     fun onSearchQueryChanged(query: String) {
         searchToken++
         val token = searchToken
         suggestionJob?.cancel()
         val trimmed = query.trim()
+        val near = _ui.value.userLocation
         _ui.update {
             it.copy(
                 searchQuery = query,
@@ -329,9 +349,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             delay(SUGGEST_DEBOUNCE_MS)
             if (token != searchToken) return@launch
             // Cached suggestions work offline. An uncached suggestion needs a connection.
-            if (!_ui.value.networkAvailable && searchClient.cached(trimmed) == null) return@launch
+            if (!_ui.value.networkAvailable && searchClient.cached(trimmed, near) == null) return@launch
             _ui.update { if (token == searchToken) it.copy(isSearching = true, searchError = null) else it }
-            val result = searchClient.search(trimmed)
+            val result = searchClient.search(trimmed, near)
             if (token != searchToken) return@launch
             result.fold(
                 onSuccess = { places ->
@@ -359,23 +379,24 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
     }
 
-    /** Explicit search from the Search button or the keyboard search key. */
+    /** Explicit search from the keyboard search key. */
     fun submitSearch() {
         val query = _ui.value.searchQuery.trim()
         if (query.length < 2) {
             _ui.update { it.copy(searchError = "Type at least 2 characters.") }
             return
         }
+        val near = _ui.value.userLocation
         // Cached searches still work offline. Only an uncached search needs a connection.
-        if (!_ui.value.networkAvailable && searchClient.cached(query) == null) {
+        if (!_ui.value.networkAvailable && searchClient.cached(query, near) == null) {
             _ui.update { it.copy(searchError = "No internet connection. Connect and try again.") }
             return
         }
         suggestionJob?.cancel()
         val token = ++searchToken
-        _ui.update { it.copy(isSearching = true, searchError = null, searchResults = emptyList()) }
+        _ui.update { it.copy(isSearching = true, searchError = null) }
         viewModelScope.launch {
-            val result = searchClient.search(query)
+            val result = searchClient.search(query, near)
             if (token != searchToken) return@launch
             result.fold(
                 onSuccess = { places ->
@@ -427,10 +448,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     // ---------------------------------------------------------------- routes
 
-    /**
-     * Plans a walking route to [place] from the current location, or from [originFallback]
-     * (the current map center) when there is no GPS fix yet. Shows a preview first.
-     */
+    /** Plans a route to [place] from the current location and shows the preview. */
     fun selectPlace(place: SearchResult, originFallback: LatLon?) {
         addRecent(place)
         searchToken++
@@ -438,6 +456,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val token = ++routeRequestToken
         rerouteInFlight = false
         lastRerouteAtMs = 0L
+        val selectedMode = _ui.value.mode
         _ui.update {
             it.copy(
                 showSearchSheet = false,
@@ -447,6 +466,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 isSearching = false,
                 destination = place,
                 route = null,
+                modeRoutes = emptyMap(),
                 status = NavStatus.PREVIEW,
                 routingInProgress = true,
                 routingError = null,
@@ -454,6 +474,10 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 offRoute = false,
                 nextTurnText = null,
                 nextTurnDistanceMeters = null,
+                nextTurnType = null,
+                nextTurnModifier = null,
+                thenTurnText = null,
+                thenTurnModifier = null,
                 distanceRemainingMeters = null,
                 etaSeconds = null,
                 followUser = false,
@@ -461,17 +485,79 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             )
         }
         sendStateAsync()
-        planRoute(place, token)
+        planRoute(place, token, selectedMode)
+    }
+
+    /** Switches between Car, Bike and Walk. Reuses a completed route or plans a new one. */
+    fun setMode(mode: TravelMode) {
+        val state = _ui.value
+        if (state.status == NavStatus.NAVIGATING) return
+        val place = state.destination ?: return
+        if (state.mode == mode && state.route != null) return
+        val existing = state.modeRoutes[mode]
+        if (existing != null) {
+            applyPreviewRoute(place, mode, existing)
+            return
+        }
+        val token = ++routeRequestToken
+        rerouteInFlight = false
+        _ui.update {
+            it.copy(
+                mode = mode,
+                route = null,
+                status = NavStatus.PREVIEW,
+                routingInProgress = true,
+                routingError = null,
+                nextTurnText = null,
+                nextTurnDistanceMeters = null,
+                nextTurnType = null,
+                nextTurnModifier = null,
+                thenTurnText = null,
+                thenTurnModifier = null,
+                distanceRemainingMeters = null,
+                etaSeconds = null,
+                message = null
+            )
+        }
+        sendStateAsync()
+        planRoute(place, token, mode)
     }
 
     fun retryRoute(originFallback: LatLon?) {
-        val place = _ui.value.destination ?: return
+        val state = _ui.value
+        val place = state.destination ?: return
         val token = ++routeRequestToken
         _ui.update { it.copy(status = NavStatus.PREVIEW, routingInProgress = true, routingError = null, route = null) }
-        planRoute(place, token)
+        planRoute(place, token, state.mode)
     }
 
-    private fun planRoute(place: SearchResult, token: Int) {
+    private fun applyPreviewRoute(place: SearchResult, mode: TravelMode, route: RouteData) {
+        _ui.update {
+            it.copy(
+                mode = mode,
+                route = route,
+                status = NavStatus.PREVIEW,
+                routingInProgress = false,
+                routingError = null,
+                destination = place,
+                distanceRemainingMeters = route.distanceMeters,
+                etaSeconds = route.durationSeconds,
+                nextTurnText = null,
+                nextTurnDistanceMeters = null,
+                nextTurnType = null,
+                nextTurnModifier = null,
+                thenTurnText = null,
+                thenTurnModifier = null
+            )
+        }
+        emitFocus(place.latLon, 14.0, fitRoute = route)
+        viewModelScope.launch {
+            sendStateNow()
+            sendRouteToAll(route)
+        }
+    }
+
+    private fun planRoute(place: SearchResult, token: Int, mode: TravelMode) {
         viewModelScope.launch {
             // The route always starts at the phone's real location, never at the world map center.
             if (_ui.value.userLocation == null) {
@@ -509,7 +595,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 return@launch
             }
             val version = nextRouteVersion()
-            val result = osrm.route(origin, place.latLon, place.name, version)
+            val result = osrm.route(origin, place.latLon, place.name, version, mode)
             if (token != routeRequestToken) return@launch
             result.fold(
                 onSuccess = { route ->
@@ -517,6 +603,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     _ui.update {
                         it.copy(
                             route = route,
+                            modeRoutes = it.modeRoutes + (mode to route),
                             status = NavStatus.PREVIEW,
                             routingInProgress = false,
                             routingError = null,
@@ -528,6 +615,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     // Send the preview route and its distance/time to the watch right away.
                     sendStateNow()
                     sendRouteToAll(route)
+                    fetchOtherModes(place, token, mode)
                 },
                 onFailure = { error ->
                     if (token != routeRequestToken) return@fold
@@ -540,6 +628,36 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     }
                 }
             )
+        }
+    }
+
+    /** Loads the other two travel modes in the background so all mode times are shown. */
+    private fun fetchOtherModes(place: SearchResult, token: Int, firstMode: TravelMode) {
+        viewModelScope.launch {
+            for (m in TravelMode.entries) {
+                if (m == firstMode) continue
+                if (token != routeRequestToken) return@launch
+                val current = _ui.value
+                if (current.destination?.id != place.id) return@launch
+                if (current.status != NavStatus.PREVIEW) return@launch
+                if (current.modeRoutes.containsKey(m)) continue
+                val origin = current.userLocation ?: return@launch
+                val version = nextRouteVersion()
+                val result = osrm.route(origin, place.latLon, place.name, version, m)
+                if (token != routeRequestToken) return@launch
+                result.onSuccess { route ->
+                    if (token != routeRequestToken) return@onSuccess
+                    _ui.update { st ->
+                        if (st.destination?.id != place.id) return@update st
+                        st.copy(modeRoutes = st.modeRoutes + (m to route))
+                    }
+                    // If the user picked this mode while it was loading, show it now.
+                    val now = _ui.value
+                    if (now.mode == m && now.status == NavStatus.PREVIEW && now.route == null && now.destination?.id == place.id) {
+                        applyPreviewRoute(place, m, route)
+                    }
+                }
+            }
         }
     }
 
@@ -564,14 +682,10 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 offRoute = false,
                 rerouting = false,
                 routingError = null,
-                message = null,
-                nextTurnText = progress.nextTurnText,
-                nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
-                distanceRemainingMeters = progress.remainingMeters,
-                etaSeconds = progress.remainingSeconds
-            )
+                message = null
+            ).withProgress(progress)
         }
-        emitFocus(position, 16.0)
+        emitFocus(position, 17.0)
         viewModelScope.launch {
             val current = _ui.value.route ?: return@launch
             sendRouteToAll(current)
@@ -588,12 +702,17 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 status = NavStatus.IDLE,
                 destination = null,
                 route = null,
+                modeRoutes = emptyMap(),
                 routingInProgress = false,
                 routingError = null,
                 rerouting = false,
                 offRoute = false,
                 nextTurnText = null,
                 nextTurnDistanceMeters = null,
+                nextTurnType = null,
+                nextTurnModifier = null,
+                thenTurnText = null,
+                thenTurnModifier = null,
                 distanceRemainingMeters = null,
                 etaSeconds = null,
                 message = null,
@@ -602,6 +721,17 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
         sendStateAsync()
     }
+
+    private fun PhoneUiState.withProgress(progress: RouteProgress): PhoneUiState = copy(
+        distanceRemainingMeters = progress.remainingMeters,
+        etaSeconds = progress.remainingSeconds,
+        nextTurnText = progress.nextTurnText,
+        nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
+        nextTurnType = progress.nextTurnType,
+        nextTurnModifier = progress.nextTurnModifier,
+        thenTurnText = progress.thenTurnText,
+        thenTurnModifier = progress.thenTurnModifier
+    )
 
     /** Called for each fresh fix while navigating. Handles progress, arrival and re-routing. */
     private fun updateNavigation(state: PhoneUiState, point: LatLon, nowMs: Long) {
@@ -627,6 +757,10 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                         followUser = false,
                         nextTurnText = "Arrived at destination",
                         nextTurnDistanceMeters = 0.0,
+                        nextTurnType = "arrive",
+                        nextTurnModifier = "",
+                        thenTurnText = null,
+                        thenTurnModifier = null,
                         distanceRemainingMeters = 0.0,
                         etaSeconds = 0.0,
                         message = null
@@ -638,32 +772,18 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 rerouteInFlight = true
                 lastRerouteAtMs = nowMs
                 _ui.update {
-                    it.copy(
-                        rerouting = true,
-                        offRoute = true,
-                        nextTurnText = progress.nextTurnText,
-                        nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
-                        distanceRemainingMeters = progress.remainingMeters,
-                        etaSeconds = progress.remainingSeconds
-                    )
+                    it.copy(rerouting = true, offRoute = true).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 16.0, applyZoom = false)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false)
                 sendStateAsync()
                 requestReroute(route, point)
             }
             NavAction.NONE -> {
                 val isOffRoute = rerouteInFlight || progress.distanceFromRouteMeters > RerouteDecider.OFF_ROUTE_METERS
                 _ui.update {
-                    it.copy(
-                        rerouting = rerouteInFlight,
-                        offRoute = isOffRoute,
-                        nextTurnText = progress.nextTurnText,
-                        nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
-                        distanceRemainingMeters = progress.remainingMeters,
-                        etaSeconds = progress.remainingSeconds
-                    )
+                    it.copy(rerouting = rerouteInFlight, offRoute = isOffRoute).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 16.0, applyZoom = false)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false)
                 sendStateAsync()
             }
         }
@@ -672,8 +792,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private fun requestReroute(oldRoute: RouteData, from: LatLon) {
         val token = routeRequestToken
         val version = nextRouteVersion()
+        val mode = TravelMode.fromProfile(oldRoute.profile)
         viewModelScope.launch {
-            val result = osrm.route(from, oldRoute.destination, oldRoute.destinationName, version)
+            val result = osrm.route(from, oldRoute.destination, oldRoute.destinationName, version, mode)
             if (token != routeRequestToken) return@launch
             result.fold(
                 onSuccess = { newRoute ->
@@ -687,12 +808,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                             route = newRoute,
                             offRoute = false,
                             rerouting = false,
-                            nextTurnText = progress.nextTurnText,
-                            nextTurnDistanceMeters = progress.nextTurnDistanceMeters,
-                            distanceRemainingMeters = progress.remainingMeters,
-                            etaSeconds = progress.remainingSeconds,
                             message = null
-                        )
+                        ).withProgress(progress)
                     }
                     sendRouteToAll(newRoute)
                     sendStateNow()
@@ -739,6 +856,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     destinationLon = destination?.lon,
                     distanceRemainingMeters = route?.distanceMeters,
                     etaSeconds = route?.durationSeconds,
+                    profile = route?.profile ?: s.mode.profile,
                     message = when {
                         !s.networkAvailable -> "Phone has no internet"
                         s.status == NavStatus.PREVIEW && route != null -> "Route ready. Start on phone."
@@ -759,7 +877,12 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     etaSeconds = s.etaSeconds,
                     nextTurnText = s.nextTurnText,
                     nextTurnDistanceMeters = s.nextTurnDistanceMeters,
+                    nextTurnType = s.nextTurnType,
+                    nextTurnModifier = s.nextTurnModifier,
+                    thenTurnText = s.thenTurnText,
+                    thenTurnModifier = s.thenTurnModifier,
                     offRoute = s.offRoute,
+                    profile = route?.profile ?: s.mode.profile,
                     message = when {
                         s.rerouting -> "Re-routing..."
                         s.offRoute -> "Off route. Finding a new way..."
@@ -780,7 +903,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     distanceRemainingMeters = 0.0,
                     etaSeconds = 0.0,
                     nextTurnText = "Arrived at destination",
-                    nextTurnDistanceMeters = 0.0
+                    nextTurnDistanceMeters = 0.0,
+                    nextTurnType = "arrive",
+                    profile = route?.profile ?: s.mode.profile
                 )
             }
         }
@@ -828,16 +953,26 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     private suspend fun refreshWatchConnection(): List<WatchNode> {
         val nodes = wear.connectedWatchNodes()
-        val connected = nodes.isNotEmpty()
-        val name = nodes.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        val wearConnected = nodes.isNotEmpty()
+        val lanConnected = visible && lanLastSeenAtMs > 0L && now - lanLastSeenAtMs <= LAN_TIMEOUT_MS
+        val connected = wearConnected || lanConnected
+        val transport = when {
+            wearConnected && lanConnected -> "Wear + Wi-Fi"
+            wearConnected -> "Bluetooth/Wi-Fi"
+            lanConnected -> "Wi-Fi"
+            else -> null
+        }
+        val name = if (wearConnected) nodes.firstOrNull()?.name?.takeIf { it.isNotBlank() } else null
         val wasConnected = _ui.value.watchConnected
         _ui.update {
             it.copy(
                 watchConnected = connected,
-                watchName = if (connected) (name ?: it.watchName) else it.watchName
+                watchTransport = transport,
+                watchName = if (wearConnected && name != null) name else it.watchName
             )
         }
-        if (connected && !wasConnected) {
+        if (wearConnected && !wasConnected) {
             routeForWatch()?.let { route -> wear.sendRoute(nodes.first().id, route) }
         }
         return nodes
@@ -846,7 +981,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     override fun onWatchHello(nodeId: String) {
         if (!visible) return
         viewModelScope.launch {
-            _ui.update { it.copy(watchConnected = true) }
+            _ui.update { it.copy(watchConnected = true, watchTransport = _ui.value.watchTransport ?: "Bluetooth/Wi-Fi") }
             routeForWatch()?.let { wear.sendRoute(nodeId, it) }
             wear.sendState(listOf(nodeId), buildLiveState())
         }
@@ -867,6 +1002,29 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
     }
 
+    // ---------------------------------------------------------------- LAN link callbacks
+
+    override fun lanWatchSeen(remoteAddress: String) {
+        lanLastSeenAtMs = System.currentTimeMillis()
+        if (!visible) return
+        if (!_ui.value.watchConnected || _ui.value.watchTransport == null) {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (visible && !_ui.value.watchConnected) {
+                    _ui.update { it.copy(watchConnected = true, watchTransport = it.watchTransport ?: "Wi-Fi") }
+                }
+            }
+        }
+    }
+
+    override fun lanState(): LiveState = buildLiveState()
+
+    override fun lanRoute(version: Int): RouteData? {
+        val route = routeForWatch() ?: return null
+        return if (route.version == version) route else null
+    }
+
+    override suspend fun lanTile(key: TileKey): ByteArray? = tileStore.getTile(key)
+
     // ---------------------------------------------------------------- helpers
 
     private fun emitFocus(point: LatLon, zoom: Double, fitRoute: RouteData? = null, applyZoom: Boolean = true) {
@@ -880,15 +1038,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     companion object {
         const val HEARTBEAT_MS = 3_000L
-        const val SUGGEST_DEBOUNCE_MS = 500L
+        const val SUGGEST_DEBOUNCE_MS = 350L
         const val FIX_WAIT_MS = 20_000L
         const val PHONE_FRESH_MS = 8_000L
-        const val WATCH_FIX_MAX_AGE_MS = 30_000L
+        const val LAN_TIMEOUT_MS = 9_000L
         private const val MAX_RECENT = 8
         private const val MAX_SAVED = 24
         private const val KEY_RECENT = "recent_places"
         private const val KEY_SAVED = "saved_places"
         private const val KEY_ROUTE_VERSION = "route_version_counter"
         private const val KEY_ASKED_LOCATION = "asked_location"
+        private const val KEY_DARK_MODE = "dark_mode"
     }
 }

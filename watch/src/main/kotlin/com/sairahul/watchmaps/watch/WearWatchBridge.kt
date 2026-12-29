@@ -9,8 +9,6 @@ import com.google.android.gms.wearable.Wearable
 import com.sairahul.watchmaps.shared.LiveState
 import com.sairahul.watchmaps.shared.StateCodec
 import com.sairahul.watchmaps.shared.TileKey
-import com.sairahul.watchmaps.shared.WatchLocation
-import com.sairahul.watchmaps.shared.WatchLocationCodec
 import com.sairahul.watchmaps.shared.Wire
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,9 +135,6 @@ class WearWatchBridge(
     suspend fun requestTile(key: TileKey): Boolean = sendToAll(Wire.PATH_TILE_REQUEST, key.id.toByteArray(Charsets.UTF_8))
 
     suspend fun requestRoute(): Boolean = sendToAll(Wire.PATH_ROUTE_REQUEST, ByteArray(0))
-
-    suspend fun sendWatchLocation(location: WatchLocation): Boolean =
-        sendToAll(Wire.PATH_WATCH_LOCATION, WatchLocationCodec.encode(location))
 
     private suspend fun sendToAll(path: String, data: ByteArray): Boolean {
         val nodes = try {

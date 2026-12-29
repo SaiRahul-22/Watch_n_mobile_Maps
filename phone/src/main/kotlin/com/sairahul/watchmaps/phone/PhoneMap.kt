@@ -1,8 +1,6 @@
 package com.sairahul.watchmaps.phone
 
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
@@ -22,28 +20,40 @@ import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
 import org.osmdroid.events.ZoomEvent
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
-/** Inverts the OSM raster tiles and lowers their saturation for a night map on the phone. */
-internal fun darkMapColorFilter(): ColorMatrixColorFilter {
-    val invert = ColorMatrix(
-        floatArrayOf(
-            -1f, 0f, 0f, 0f, 255f,
-            0f, -1f, 0f, 0f, 255f,
-            0f, 0f, -1f, 0f, 255f,
-            0f, 0f, 0f, 1f, 0f
-        )
+/** CARTO raster basemap with an explicit z/x/y URL template. */
+private class CartoTileSource(name: String, private val urlTemplate: String) : OnlineTileSourceBase(
+    name,
+    0,
+    19,
+    256,
+    ".png",
+    arrayOf("https://a.basemaps.cartocdn.com/"),
+    "© OpenStreetMap contributors © CARTO"
+) {
+    override fun getTileURLString(pTileIndex: Long): String = String.format(
+        Locale.US,
+        urlTemplate,
+        MapTileIndex.getZoom(pTileIndex),
+        MapTileIndex.getX(pTileIndex),
+        MapTileIndex.getY(pTileIndex)
     )
-    val desaturate = ColorMatrix().apply { setSaturation(0.45f) }
-    invert.postConcat(desaturate)
-    return ColorMatrixColorFilter(invert)
 }
+
+/** CARTO dark basemap: clean roads and labels on a dark background, like a night navigation map. */
+private val darkSource = CartoTileSource("CARTO-Dark", Net.TILE_DARK_URL)
+
+/** CARTO Voyager basemap for the light mode. */
+private val lightSource = CartoTileSource("CARTO-Voyager", Net.TILE_LIGHT_URL)
 
 /**
  * osmdroid map for the phone. Pan and pinch work with touch. The camera follows the user
@@ -60,7 +70,6 @@ fun PhoneMap(
     val density = LocalDensity.current.density
     var mapView by remember { mutableStateOf<MapView?>(null) }
     val suppressUntil = remember { AtomicLong(0L) }
-    val darkFilter = remember { darkMapColorFilter() }
     val userIcon = remember { ContextCompat.getDrawable(context, R.drawable.ic_user_marker) }
     val destinationIcon = remember { ContextCompat.getDrawable(context, R.drawable.ic_dest_marker) }
 
@@ -68,13 +77,13 @@ fun PhoneMap(
         modifier = modifier,
         factory = { ctx ->
             MapView(ctx).apply {
-                setTileSource(TileSourceFactory.MAPNIK)
+                setTileSource(if (state.darkMode) darkSource else lightSource)
+                setTilesScaledToDpi(true)
                 setMultiTouchControls(true)
                 setBuiltInZoomControls(false)
                 minZoomLevel = 2.0
                 maxZoomLevel = 19.0
                 setUseDataConnection(true)
-                overlayManager.tilesOverlay.setColorFilter(darkFilter)
                 controller.setZoom(3.0)
                 controller.setCenter(GeoPoint(20.0, 0.0))
                 suppressUntil.set(SystemClock.elapsedRealtime() + 1_500L)
@@ -102,18 +111,39 @@ fun PhoneMap(
         update = { map ->
             map.setUseDataConnection(state.networkAvailable)
 
+            val wantedSource = if (state.darkMode) darkSource else lightSource
+            if (map.tileProvider.tileSource.name() != wantedSource.name()) {
+                map.setTileSource(wantedSource)
+                map.invalidate()
+            }
+
             // Rebuild only the overlays we own. The tile overlay stays untouched.
             map.overlays.removeAll { it is Polyline || it is Marker }
             val route = state.route
             if (route != null && state.status != NavStatus.IDLE) {
-                val line = Polyline(map).apply {
+                // Wide dark casing under a bright line, like a navigation map.
+                val casing = Polyline(map).apply {
                     setPoints(route.points.map { GeoPoint(it.lat, it.lon) })
-                    outlinePaint.strokeWidth = 10f * density
-                    outlinePaint.color = Color.parseColor("#4FC3F7")
+                    outlinePaint.strokeWidth = 15f * density
+                    outlinePaint.color = Color.parseColor("#CC0B1220")
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                     setGeodesic(true)
                 }
+                val lineColor = when (TravelMode.fromProfile(route.profile)) {
+                    TravelMode.CAR -> "#4FC3F7"
+                    TravelMode.BIKE -> "#34D399"
+                    TravelMode.FOOT -> "#FFB300"
+                }
+                val line = Polyline(map).apply {
+                    setPoints(route.points.map { GeoPoint(it.lat, it.lon) })
+                    outlinePaint.strokeWidth = 9f * density
+                    outlinePaint.color = Color.parseColor(lineColor)
+                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                    setGeodesic(true)
+                }
+                map.overlays.add(casing)
                 map.overlays.add(line)
             }
             val destinationPoint = route?.destination ?: state.destination?.latLon
@@ -150,7 +180,7 @@ fun PhoneMap(
         if (fit != null && fit.points.size >= 2) {
             suppressUntil.set(SystemClock.elapsedRealtime() + 900L)
             val points = fit.points.map { GeoPoint(it.lat, it.lon) }
-            // Jump straight to the route instead of animating through every zoom level.
+            // Leave room for the top search bar and the bottom route panel.
             map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, 110)
         } else if (!focus.applyZoom) {
             // Per-fix follow: jump to the new position, keep the user's zoom level.

@@ -26,7 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,7 +37,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -44,19 +44,26 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,36 +71,98 @@ import com.sairahul.watchmaps.shared.LatLon
 import com.sairahul.watchmaps.shared.formatDistance
 import com.sairahul.watchmaps.shared.formatDuration
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private object UiColors {
-    val Bg = Color(0xFF0B1220)
-    val Surface = Color(0xFF111A2B)
-    val SurfaceHigh = Color(0xFF1B2A44)
-    val Text = Color(0xFFE8F0FA)
-    val Muted = Color(0xFF9FB0C7)
-    val Accent = Color(0xFF4FC3F7)
-    val AccentDark = Color(0xFF00202E)
-    val Green = Color(0xFF34D399)
-    val Amber = Color(0xFFFBBF24)
-    val Red = Color(0xFFFF8A80)
-    val RedBg = Color(0xFF3A1D24)
-}
-
-private val WatchMapsColors = darkColorScheme(
-    primary = UiColors.Accent,
-    onPrimary = UiColors.AccentDark,
-    background = UiColors.Bg,
-    onBackground = UiColors.Text,
-    surface = UiColors.Surface,
-    onSurface = UiColors.Text,
-    surfaceVariant = UiColors.SurfaceHigh,
-    onSurfaceVariant = UiColors.Text,
-    error = UiColors.Red
+/** Colours for the dark and light themes. */
+internal data class Palette(
+    val bg: Color,
+    val surface: Color,
+    val surfaceHigh: Color,
+    val border: Color,
+    val text: Color,
+    val muted: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val green: Color,
+    val greenCard: Color,
+    val amber: Color,
+    val red: Color,
+    val redBg: Color,
+    val onRed: Color,
+    val scrim: Color
 )
 
+private val DarkPalette = Palette(
+    bg = Color(0xFF0B1220),
+    surface = Color(0xFF111A2B),
+    surfaceHigh = Color(0xFF1B2A44),
+    border = Color(0xFF26364F),
+    text = Color(0xFFE8F0FA),
+    muted = Color(0xFF9FB0C7),
+    accent = Color(0xFF4FC3F7),
+    onAccent = Color(0xFF00202E),
+    green = Color(0xFF34D399),
+    greenCard = Color(0xFF0B6E4F),
+    amber = Color(0xFFFBBF24),
+    red = Color(0xFFFF8A80),
+    redBg = Color(0xFF3A1D24),
+    onRed = Color(0xFFFFB4AB),
+    scrim = Color(0xCC0B1220)
+)
+
+private val LightPalette = Palette(
+    bg = Color(0xFFF1F3F6),
+    surface = Color(0xFFFFFFFF),
+    surfaceHigh = Color(0xFFF1F3F4),
+    border = Color(0xFFE1E5EA),
+    text = Color(0xFF1A1C1E),
+    muted = Color(0xFF5F6368),
+    accent = Color(0xFF1A73E8),
+    onAccent = Color(0xFFFFFFFF),
+    green = Color(0xFF188038),
+    greenCard = Color(0xFF0B6E4F),
+    amber = Color(0xFFB06000),
+    red = Color(0xFFD93025),
+    redBg = Color(0xFFFCE8E6),
+    onRed = Color(0xFFB3261E),
+    scrim = Color(0xCCFFFFFF)
+)
+
+private val LocalPalette = compositionLocalOf { DarkPalette }
+
 @Composable
-fun WatchMapsTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = WatchMapsColors, content = content)
+fun WatchMapsTheme(dark: Boolean, content: @Composable () -> Unit) {
+    val palette = if (dark) DarkPalette else LightPalette
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            background = palette.bg,
+            onBackground = palette.text,
+            surface = palette.surface,
+            onSurface = palette.text,
+            surfaceVariant = palette.surfaceHigh,
+            onSurfaceVariant = palette.text,
+            error = palette.red
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accent,
+            onPrimary = palette.onAccent,
+            background = palette.bg,
+            onBackground = palette.text,
+            surface = palette.surface,
+            onSurface = palette.text,
+            surfaceVariant = palette.surfaceHigh,
+            onSurfaceVariant = palette.text,
+            error = palette.red
+        )
+    }
+    CompositionLocalProvider(LocalPalette provides palette) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
 }
 
 @Composable
@@ -106,6 +175,8 @@ fun PhoneRoot(
     onSelectPlace: (SearchResult, LatLon?) -> Unit,
     onToggleSaved: (SearchResult) -> Unit,
     onMyLocation: () -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onSelectMode: (TravelMode) -> Unit,
     onUserPanned: (LatLon, Double) -> Unit,
     onUserZoomed: (LatLon, Double) -> Unit,
     onStartNavigation: () -> Unit,
@@ -116,11 +187,12 @@ fun PhoneRoot(
     onPermissionDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val c = LocalPalette.current
     val uriHandler = LocalUriHandler.current
     // Origin for a route when there is no GPS fix yet: wherever the user left the map.
     var mapCenter by remember { mutableStateOf(LatLon(20.0, 0.0)) }
 
-    Box(Modifier.fillMaxSize().background(UiColors.Bg)) {
+    Box(Modifier.fillMaxSize().background(c.bg)) {
         PhoneMap(
             state = state,
             onUserPanned = { center, zoom ->
@@ -134,6 +206,7 @@ fun PhoneRoot(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Top: search bar, or the green turn-by-turn card while navigating.
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -141,13 +214,50 @@ fun PhoneRoot(
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            ConnectionPill(connected = state.watchConnected, watchName = state.watchName)
-            if (!state.networkAvailable) {
-                Banner("No internet. Showing cached map tiles. Search and new routes need a connection.", UiColors.Amber)
+            if (state.isNavigating) {
+                NavTopCard(state)
+            } else {
+                SearchBarPill(
+                    destinationName = state.destination?.name,
+                    onClick = onOpenSearch
+                )
+                Spacer(Modifier.height(7.dp))
+                ConnectionPill(connected = state.watchConnected, transport = state.watchTransport)
             }
-            state.message?.let { Banner(it, UiColors.Accent) }
+            if (!state.networkAvailable) {
+                Spacer(Modifier.height(6.dp))
+                Banner("No internet. Showing cached map tiles. Search and new routes need a connection.", c.amber)
+            }
+            state.message?.let {
+                Spacer(Modifier.height(6.dp))
+                Banner(it, c.accent)
+            }
         }
 
+        // Right side: dark mode and current location, like map app floating buttons.
+        if (!state.isNavigating) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp, bottom = 90.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RoundMapButton(
+                    symbol = if (state.darkMode) "☀" else "☾",
+                    description = if (state.darkMode) "Switch to light mode" else "Switch to dark mode",
+                    accent = false,
+                    onClick = onToggleDarkMode
+                )
+                RoundMapButton(
+                    symbol = "◎",
+                    description = "Go to my location",
+                    accent = true,
+                    onClick = onMyLocation
+                )
+            }
+        }
+
+        // Bottom: route preview, turn-by-turn summary, or arrived card.
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -156,51 +266,22 @@ fun PhoneRoot(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (state.hasRoutePanel) {
-                RoutePanel(
-                    state = state,
-                    onStart = onStartNavigation,
-                    onStop = onStopNavigation,
-                    onRetry = { onRetryRoute(mapCenter) }
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-            Text(
-                text = "© OpenStreetMap contributors",
-                color = UiColors.Text,
-                fontSize = 10.sp,
-                modifier = Modifier
-                    .background(Color(0xCC0B1220), RoundedCornerShape(50))
-                    .clickable { runCatching { uriHandler.openUri(Net.MAP_COPYRIGHT_URL) } }
-                    .padding(horizontal = 9.dp, vertical = 4.dp)
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onOpenSearch,
-                    modifier = Modifier.height(56.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = UiColors.SurfaceHigh, contentColor = UiColors.Text),
-                    contentPadding = PaddingValues(horizontal = 22.dp)
-                ) {
-                    Icon(Icons.Default.Search, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Search", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Button(
-                    onClick = onMyLocation,
-                    modifier = Modifier.size(56.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = UiColors.SurfaceHigh, contentColor = UiColors.Accent),
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Icon(Icons.Default.LocationOn, contentDescription = "My location", modifier = Modifier.size(28.dp))
+            if (state.isNavigating) {
+                NavBottomBar(state = state, onStop = onStopNavigation)
+                Spacer(Modifier.height(6.dp))
+            } else {
+                if (state.hasRoutePanel) {
+                    RoutePanel(
+                        state = state,
+                        onStart = onStartNavigation,
+                        onStop = onStopNavigation,
+                        onRetry = { onRetryRoute(mapCenter) },
+                        onSelectMode = onSelectMode
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
             }
+            Attribution(onClick = { runCatching { uriHandler.openUri(Net.MAP_COPYRIGHT_URL) } })
         }
 
         if (state.showSearchSheet) {
@@ -233,33 +314,59 @@ fun PhoneRoot(
 }
 
 @Composable
-private fun ConnectionPill(connected: Boolean, watchName: String?) {
-    val dot = if (connected) UiColors.Green else UiColors.Amber
+private fun SearchBarPill(destinationName: String?, onClick: () -> Unit) {
+    val c = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .background(c.surface, RoundedCornerShape(26.dp))
+            .border(1.dp, c.border, RoundedCornerShape(26.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Default.Search, contentDescription = null, tint = c.muted)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (destinationName != null) "Search places  ·  $destinationName" else "Search places",
+            color = c.muted,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ConnectionPill(connected: Boolean, transport: String?) {
+    val c = LocalPalette.current
+    val dot = if (connected) c.green else c.amber
     val text = if (connected) {
-        "Watch connected" + (watchName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+        "Watch connected" + (transport?.let { " · $it" } ?: "")
     } else {
         "Watch not connected"
     }
     Row(
         modifier = Modifier
-            .background(Color(0xDD0B1220), RoundedCornerShape(50))
-            .border(1.dp, dot.copy(alpha = 0.45f), RoundedCornerShape(50))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .background(c.surface.copy(alpha = 0.94f), RoundedCornerShape(50))
+            .border(1.dp, dot.copy(alpha = 0.5f), RoundedCornerShape(50))
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(8.dp).background(dot, CircleShape))
         Spacer(Modifier.width(7.dp))
-        Text(text, color = UiColors.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun Banner(text: String, color: Color) {
+    val c = LocalPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp)
-            .background(Color(0xEE111A2B), RoundedCornerShape(12.dp))
+            .background(c.surface, RoundedCornerShape(12.dp))
             .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
@@ -268,149 +375,371 @@ private fun Banner(text: String, color: Color) {
 }
 
 @Composable
+private fun RoundMapButton(symbol: String, description: String, accent: Boolean, onClick: () -> Unit) {
+    val c = LocalPalette.current
+    Box(
+        modifier = Modifier
+            .size(52.dp)
+            .clip(CircleShape)
+            .background(c.surface)
+            .border(1.dp, c.border, CircleShape)
+            .clickable(onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = symbol,
+            color = if (accent) c.accent else c.text,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun Attribution(onClick: () -> Unit) {
+    val c = LocalPalette.current
+    Text(
+        text = "© OpenStreetMap contributors © CARTO",
+        color = c.text,
+        fontSize = 10.sp,
+        modifier = Modifier
+            .background(c.scrim, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun ModeChip(mode: TravelMode, selected: Boolean, timeText: String?, onClick: () -> Unit) {
+    val c = LocalPalette.current
+    val fg = if (selected) c.onAccent else c.text
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) c.accent else c.surfaceHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(modeGlyph(mode), fontSize = 13.sp, color = fg)
+        Spacer(Modifier.width(4.dp))
+        Text(mode.label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        if (timeText != null) {
+            Spacer(Modifier.width(4.dp))
+            Text(timeText, color = fg.copy(alpha = 0.85f), fontSize = 12.sp)
+        }
+    }
+}
+
+private fun modeGlyph(mode: TravelMode): String = when (mode) {
+    TravelMode.CAR -> "🚗"
+    TravelMode.BIKE -> "🚲"
+    TravelMode.FOOT -> "🚶"
+}
+
+private fun turnGlyph(type: String?, modifier: String?): String {
+    val m = modifier.orEmpty()
+    val t = type.orEmpty()
+    return when {
+        t == "arrive" -> "⚑"
+        t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> "↻"
+        m == "uturn" -> "↩"
+        m == "sharp left" || m == "left" -> "←"
+        m == "slight left" -> "↖"
+        m == "sharp right" || m == "right" -> "→"
+        m == "slight right" -> "↗"
+        else -> "↑"
+    }
+}
+
+private fun arrivalText(etaSeconds: Double?): String {
+    val seconds = etaSeconds ?: 0.0
+    if (seconds <= 0.0) return "Arriving now"
+    val time = System.currentTimeMillis() + (seconds * 1000.0).toLong()
+    val text = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(time))
+    return "Arrive at $text"
+}
+
+@Composable
 private fun RoutePanel(
     state: PhoneUiState,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onSelectMode: (TravelMode) -> Unit
 ) {
+    val c = LocalPalette.current
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xF2111A2B))
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = c.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(16.dp)) {
             when (state.status) {
                 NavStatus.PREVIEW -> {
-                    Text(
-                        text = state.destination?.name ?: state.route?.destinationName ?: "Destination",
-                        color = UiColors.Text,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = state.destination?.name ?: state.route?.destinationName ?: "Destination",
+                                color = c.text,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sub = state.destination?.displayName.orEmpty()
+                            if (sub.isNotBlank() && sub != state.destination?.name) {
+                                Text(sub, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        TextButton(onClick = onStop, contentPadding = PaddingValues(8.dp)) {
+                            Text("✕", color = c.muted, fontSize = 18.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TravelMode.entries.forEach { mode ->
+                            val modeRoute = state.modeRoutes[mode]
+                            val loading = state.routingInProgress && state.mode == mode && modeRoute == null
+                            ModeChip(
+                                mode = mode,
+                                selected = state.mode == mode,
+                                timeText = modeRoute?.let { formatDuration(it.durationSeconds) } ?: if (loading) "…" else null,
+                                onClick = { onSelectMode(mode) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     when {
-                        state.routingInProgress -> {
+                        state.routingInProgress && state.route == null -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = UiColors.Accent)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = c.accent
+                                )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (state.userLocation == null) "Getting your location..." else "Finding a walking route...",
-                                    color = UiColors.Text,
-                                    fontSize = 13.sp
+                                    if (state.userLocation == null) "Getting your location..."
+                                    else "Finding a ${state.mode.routeNoun} route...",
+                                    color = c.text,
+                                    fontSize = 14.sp
                                 )
                             }
                         }
                         state.route != null -> {
                             val route = state.route
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = formatDuration(route.durationSeconds),
+                                    color = c.green,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "  ${formatDistance(route.distanceMeters)}",
+                                    color = c.text,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
                             Text(
-                                "${formatDistance(route.distanceMeters)}  ·  ${formatDuration(route.durationSeconds)}",
-                                color = UiColors.Text,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.SemiBold
+                                "${state.mode.label} · normal time estimate, not live traffic",
+                                color = c.muted,
+                                fontSize = 11.sp
                             )
-                            Text("Walk · normal time estimate, not live traffic", color = UiColors.Muted, fontSize = 11.sp)
                             if (state.userLocation == null) {
                                 Text(
                                     "Waiting for a GPS fix before you can start.",
-                                    color = UiColors.Amber,
+                                    color = c.amber,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Button(
                                     onClick = onStart,
                                     enabled = state.userLocation != null,
-                                    modifier = Modifier.weight(1f).height(46.dp),
-                                    shape = RoundedCornerShape(23.dp)
-                                ) { Text("Start") }
+                                    modifier = Modifier.weight(1f).height(50.dp),
+                                    shape = RoundedCornerShape(25.dp)
+                                ) { Text("Start", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
                                 OutlinedButton(
                                     onClick = onStop,
-                                    modifier = Modifier.weight(1f).height(46.dp),
-                                    shape = RoundedCornerShape(23.dp)
+                                    modifier = Modifier.weight(1f).height(50.dp),
+                                    shape = RoundedCornerShape(25.dp)
                                 ) { Text("Cancel") }
                             }
                         }
                         state.routingError != null -> {
-                            Text(state.routingError, color = UiColors.Red, fontSize = 13.sp)
+                            Text(state.routingError, color = c.red, fontSize = 13.sp)
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Button(
                                     onClick = onRetry,
-                                    modifier = Modifier.weight(1f).height(46.dp),
-                                    shape = RoundedCornerShape(23.dp)
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(24.dp)
                                 ) { Text("Retry") }
                                 OutlinedButton(
                                     onClick = onStop,
-                                    modifier = Modifier.weight(1f).height(46.dp),
-                                    shape = RoundedCornerShape(23.dp)
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(24.dp)
                                 ) { Text("Cancel") }
                             }
                         }
+                        else -> Unit
                     }
                 }
-                NavStatus.NAVIGATING -> {
+                NavStatus.ARRIVED -> {
+                    Text("Arrived", color = c.green, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        state.destination?.name ?: state.route?.destinationName ?: "Destination",
+                        color = c.text,
+                        fontSize = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "You reached the destination.",
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    Button(
+                        onClick = onStop,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(48.dp),
+                        shape = RoundedCornerShape(24.dp)
+                    ) { Text("Done") }
+                }
+                NavStatus.IDLE, NavStatus.NAVIGATING -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavTopCard(state: PhoneUiState) {
+    val c = LocalPalette.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = c.greenCard),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = turnGlyph(state.nextTurnType, state.nextTurnModifier),
+                    color = Color.White,
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(52.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    state.nextTurnDistanceMeters?.let { distance ->
+                        Text(
+                            text = formatDistance(distance),
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     Text(
                         text = state.nextTurnText ?: "Follow the route",
-                        color = UiColors.Text,
-                        fontSize = 17.sp,
+                        color = Color.White,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    state.nextTurnDistanceMeters?.let {
-                        Text("in ${formatDistance(it)}", color = UiColors.Accent, fontSize = 13.sp)
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(formatDistance(state.distanceRemainingMeters ?: 0.0), color = UiColors.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("  ·  ${formatDuration(state.etaSeconds ?: 0.0)} left", color = UiColors.Text, fontSize = 15.sp)
-                    }
-                    state.destination?.let {
-                        Text("to ${it.name}", color = UiColors.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (state.offRoute || state.rerouting) {
-                        Text(
-                            if (state.rerouting) "Off route. Re-routing..." else "Off route. Trying again shortly...",
-                            color = UiColors.Amber,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 3.dp)
-                        )
-                    }
-                    Text("Normal walking estimate, not live traffic", color = UiColors.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
-                    Button(
-                        onClick = onStop,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = UiColors.RedBg, contentColor = Color(0xFFFFB4AB))
-                    ) { Text("Stop navigation") }
                 }
-                NavStatus.ARRIVED -> {
-                    Text("Arrived", color = UiColors.Green, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            state.thenTurnText?.let { then ->
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Then", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        state.destination?.name ?: state.route?.destinationName ?: "Destination",
-                        color = UiColors.Text,
+                        "${turnGlyph(null, state.thenTurnModifier)}  $then",
+                        color = Color.White,
                         fontSize = 14.sp,
-                        maxLines = 2,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text("You reached the destination.", color = UiColors.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                    Button(
-                        onClick = onStop,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp),
-                        shape = RoundedCornerShape(22.dp)
-                    ) { Text("Done") }
                 }
-                NavStatus.IDLE -> Unit
             }
+            if (state.offRoute || state.rerouting) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.rerouting) "Off route. Re-routing..." else "Off route. Trying again shortly...",
+                    color = Color(0xFFFFE082),
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavBottomBar(state: PhoneUiState, onStop: () -> Unit) {
+    val c = LocalPalette.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = c.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(c.surfaceHigh)
+                    .clickable(onClickLabel = "Stop navigation", onClick = onStop),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✕", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = formatDuration(state.etaSeconds ?: 0.0),
+                        color = c.green,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "  ·  ${formatDistance(state.distanceRemainingMeters ?: 0.0)}",
+                        color = c.text,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(bottom = 3.dp)
+                    )
+                }
+                Text(arrivalText(state.etaSeconds), color = c.muted, fontSize = 12.sp)
+                (state.route?.destinationName ?: state.destination?.name)?.let { name ->
+                    Text(name, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.size(48.dp))
         }
     }
 }
@@ -425,11 +754,16 @@ private fun SearchSheet(
     onSelectPlace: (SearchResult) -> Unit,
     onToggleSaved: (SearchResult) -> Unit
 ) {
+    val c = LocalPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = sheetState,
-        containerColor = UiColors.Surface
+        containerColor = c.surface
     ) {
         Column(
             modifier = Modifier
@@ -439,37 +773,46 @@ private fun SearchSheet(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("Place or address") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = onSubmit,
-                    enabled = state.searchQuery.trim().length >= 2 && !state.isSearching,
-                    modifier = Modifier.height(56.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) { Text("Search") }
+            val clearIcon: (@Composable () -> Unit)? = if (state.searchQuery.isNotEmpty()) {
+                {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Clear text",
+                        tint = c.muted,
+                        modifier = Modifier.clickable { onQueryChange("") }
+                    )
+                }
+            } else {
+                null
             }
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                singleLine = true,
+                placeholder = { Text("Search places or addresses") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = c.muted) },
+                trailingIcon = clearIcon,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                shape = RoundedCornerShape(28.dp)
+            )
             if (state.isSearching) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), color = UiColors.Accent)
+                CircularProgressIndicator(
+                    modifier = Modifier.padding(top = 10.dp).size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = c.accent
+                )
             }
             state.searchError?.let {
-                Text(it, color = UiColors.Red, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                Text(it, color = c.red, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
 
             val savedIds = state.savedPlaces.map { it.id }.toSet()
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp)
+                    .heightIn(max = 420.dp)
                     .padding(top = 8.dp)
             ) {
                 if (state.searchQuery.isBlank()) {
@@ -488,8 +831,8 @@ private fun SearchSheet(
                     if (state.savedPlaces.isEmpty() && state.recentPlaces.isEmpty()) {
                         item(key = "empty-hint") {
                             Text(
-                                "Search for a place by name. Suggestions appear as you type. Results come from OpenStreetMap and are cached on this phone.",
-                                color = UiColors.Muted,
+                                "Search for a place by name or address. Suggestions appear as you type and small spelling mistakes are matched. Results come from OpenStreetMap and are cached on this phone.",
+                                color = c.muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
                             )
@@ -505,7 +848,7 @@ private fun SearchSheet(
                         item(key = "type-more") {
                             Text(
                                 "Type at least 2 characters to see suggestions.",
-                                color = UiColors.Muted,
+                                color = c.muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
                             )
@@ -514,7 +857,7 @@ private fun SearchSheet(
                         item(key = "no-results") {
                             Text(
                                 "No places found. Try a different name.",
-                                color = UiColors.Muted,
+                                color = c.muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
                             )
@@ -523,8 +866,8 @@ private fun SearchSheet(
                 }
             }
             Text(
-                "Places from OpenStreetMap Nominatim. Suggestions update as you type. One request at a time. Results are cached.",
-                color = UiColors.Muted,
+                "Suggestions by Photon (OpenStreetMap data). Press Search on the keyboard for a wider search. Results are cached.",
+                color = c.muted,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
@@ -534,9 +877,10 @@ private fun SearchSheet(
 
 @Composable
 private fun SectionLabel(text: String) {
+    val c = LocalPalette.current
     Text(
         text,
-        color = UiColors.Muted,
+        color = c.muted,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
@@ -550,6 +894,7 @@ private fun PlaceRow(
     onClick: () -> Unit,
     onToggleSaved: () -> Unit
 ) {
+    val c = LocalPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -557,14 +902,16 @@ private fun PlaceRow(
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Icon(Icons.Default.Place, contentDescription = null, tint = c.muted, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(place.name, color = UiColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(place.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (place.displayName.isNotBlank() && place.displayName != place.name) {
-                Text(place.displayName, color = UiColors.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(place.displayName, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         TextButton(onClick = onToggleSaved, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
-            Text(if (saved) "★" else "☆", color = UiColors.Amber, fontSize = 24.sp)
+            Text(if (saved) "★" else "☆", color = c.amber, fontSize = 24.sp)
         }
     }
 }
@@ -576,18 +923,19 @@ private fun PermissionDialog(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val c = LocalPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = UiColors.Surface,
-        titleContentColor = UiColors.Text,
-        textContentColor = UiColors.Text,
+        containerColor = c.surface,
+        titleContentColor = c.text,
+        textContentColor = c.text,
         title = { Text(if (permanentlyDenied) "Location is off" else "Use your location?") },
         text = {
             Text(
                 if (permanentlyDenied) {
                     "Location permission is blocked. Open Android Settings for Watch Maps, allow Location, then come back. You can keep using the map and search without it."
                 } else {
-                    "Watch Maps uses your location only while this screen is open. It shows where you are and plans walking routes. You can still search and pan the map if you say no."
+                    "Watch Maps uses your location only while this screen is open. It shows where you are and plans car, bike and walking routes. You can still search and pan the map if you say no."
                 }
             )
         },

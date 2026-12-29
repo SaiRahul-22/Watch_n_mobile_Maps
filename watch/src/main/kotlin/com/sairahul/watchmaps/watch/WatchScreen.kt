@@ -1,7 +1,5 @@
 package com.sairahul.watchmaps.watch
 
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
 import com.sairahul.watchmaps.shared.LiveState
+import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.TileKey
 import com.sairahul.watchmaps.shared.TileMath
 import com.sairahul.watchmaps.shared.formatDistance
@@ -67,22 +66,34 @@ private object WatchColors {
     val Grey = Color(0xFF9AA7B8)
     val Amber = Color(0xFFFFD54F)
     val Red = Color(0xFFFF8A80)
-    val RedBg = Color(0xE63A1D24)
+    val GreenCard = Color(0xF20B6E4F)
 }
 
-/** Same night filter as the phone: invert the raster tiles, then lower saturation. */
-private fun watchDarkFilter(): ColorMatrixColorFilter {
-    val invert = ColorMatrix(
-        floatArrayOf(
-            -1f, 0f, 0f, 0f, 255f,
-            0f, -1f, 0f, 0f, 255f,
-            0f, 0f, -1f, 0f, 255f,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    val desaturate = ColorMatrix().apply { setSaturation(0.45f) }
-    invert.postConcat(desaturate)
-    return ColorMatrixColorFilter(invert)
+private fun modeLabel(profile: String?): String = when (profile) {
+    "car" -> "Car"
+    "bike" -> "Bike"
+    else -> "Walk"
+}
+
+private fun routeColor(profile: String?): Color = when (profile) {
+    "car" -> Color(0xFF4FC3F7)
+    "bike" -> Color(0xFF34D399)
+    else -> Color(0xFFFFB300)
+}
+
+private fun turnGlyph(type: String?, modifier: String?): String {
+    val m = modifier.orEmpty()
+    val t = type.orEmpty()
+    return when {
+        t == "arrive" -> "⚑"
+        t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> "↻"
+        m == "uturn" -> "↩"
+        m == "sharp left" || m == "left" -> "←"
+        m == "slight left" -> "↖"
+        m == "sharp right" || m == "right" -> "→"
+        m == "slight right" -> "↗"
+        else -> "↑"
+    }
 }
 
 /**
@@ -118,7 +129,6 @@ fun WatchScreen(
         Paint().apply {
             isAntiAlias = true
             isFilterBitmap = true
-            colorFilter = watchDarkFilter()
         }
     }
     val dragModifier = Modifier.pointerInput(Unit) {
@@ -138,7 +148,7 @@ fun WatchScreen(
                 }
                 .then(dragModifier)
         ) {
-            // 1. Cached tiles, darkened. Missing tiles stay as dark background; the phone is asked for them.
+            // 1. Cached tiles. Missing tiles stay as dark background; the phone is asked for them.
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
                 for (placement in visible) {
@@ -162,15 +172,16 @@ fun WatchScreen(
                     val (x, y) = TileMath.latLonToScreen(point, state.center, state.zoom, size.width, size.height)
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
+                val lineColor = routeColor(route.profile)
                 drawPath(
                     path = path,
                     color = Color(0xCC000000),
-                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = path,
-                    color = WatchColors.Accent,
-                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    color = lineColor,
+                    style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
 
                 // 3. Destination marker.
@@ -203,28 +214,27 @@ fun WatchScreen(
             }
         }
 
-        // Top left: phone connection badge and next turn. Right side is kept free for the map buttons.
+        // Top left: small phone link dot and the next turn. Right side is kept free for the map buttons.
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 66.dp, top = 8.dp)
         ) {
-            // Green dot + text when the phone app is linked, grey when it is not.
             val connected = state.phoneConnected
-            val badgeColor = if (connected) WatchColors.Green else WatchColors.Grey
+            val dotColor = if (connected) WatchColors.Green else WatchColors.Grey
             Row(
                 modifier = Modifier
                     .background(Color(0xE60B1220), RoundedCornerShape(50))
-                    .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(50))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .border(1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(7.dp).background(badgeColor, CircleShape))
+                Box(Modifier.size(8.dp).background(dotColor, CircleShape))
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    text = if (connected) "PHONE CONNECTED" else "PHONE NOT CONNECTED",
-                    color = badgeColor,
+                    text = if (connected) "Connected" else "Not connected",
+                    color = dotColor,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -285,50 +295,48 @@ fun WatchScreen(
                     live.navActive -> GlassCard {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = formatDistance(live.distanceRemainingMeters ?: 0.0),
-                                color = WatchColors.Text,
-                                fontSize = 15.sp,
+                                text = formatDuration(live.etaSeconds ?: 0.0),
+                                color = WatchColors.Green,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                             Text(
-                                text = "  ·  ${formatDuration(live.etaSeconds ?: 0.0)}",
-                                color = WatchColors.Soft,
+                                text = "  ·  ${formatDistance(live.distanceRemainingMeters ?: 0.0)}",
+                                color = WatchColors.Text,
                                 fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                         }
                         Text(
-                            text = live.destinationName ?: "Destination",
+                            text = "${modeLabel(live.profile)} · ${live.destinationName ?: "Destination"}",
                             color = WatchColors.Muted,
                             fontSize = 9.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (live.locationSource == "watch") {
-                            Text("Watch GPS fallback", color = WatchColors.Muted, fontSize = 8.sp, maxLines = 1)
-                        }
                     }
                     state.route != null -> {
                         val route = state.route
                         GlassCard {
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
-                                    text = formatDistance(route.distanceMeters),
+                                    text = formatDuration(route.durationSeconds),
                                     color = WatchColors.Text,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "  ·  ${formatDuration(route.durationSeconds)}",
+                                    text = "  ·  ${formatDistance(route.distanceMeters)}",
                                     color = WatchColors.Soft,
                                     fontSize = 12.sp,
                                     maxLines = 1
                                 )
                             }
                             Text(
-                                text = live.destinationName ?: route.destinationName,
+                                text = "${modeLabel(route.profile)} · ${live.destinationName ?: route.destinationName}",
                                 color = WatchColors.Muted,
                                 fontSize = 9.5.sp,
                                 maxLines = 1,
@@ -347,9 +355,9 @@ fun WatchScreen(
             }
             Spacer(Modifier.height(3.dp))
             Text(
-                text = "© OpenStreetMap contributors",
+                text = "© OpenStreetMap contributors © CARTO",
                 color = WatchColors.Soft,
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -362,29 +370,58 @@ fun WatchScreen(
 
 @Composable
 private fun NextTurnCard(live: LiveState, routeMissing: Boolean) {
-    GlassCard {
-        Text(
-            text = live.nextTurnText ?: "Follow the route",
-            color = WatchColors.Text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        live.nextTurnDistanceMeters?.let { distance ->
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(WatchColors.GreenCard, RoundedCornerShape(14.dp))
+            .border(1.dp, WatchColors.Green.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "in ${formatDistance(distance)}",
-                color = WatchColors.Accent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                text = turnGlyph(live.nextTurnType, live.nextTurnModifier),
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(26.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Column(Modifier.weight(1f)) {
+                live.nextTurnDistanceMeters?.let { distance ->
+                    Text(
+                        text = "in ${formatDistance(distance)}",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = live.nextTurnText ?: "Follow the route",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        live.thenTurnText?.let { then ->
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Then ${turnGlyph(null, live.thenTurnModifier)} $then",
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = 8.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         live.message?.let { note ->
-            Text(note, color = WatchColors.Amber, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(note, color = WatchColors.Amber, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (routeMissing) {
-            Text("Loading route...", color = WatchColors.Muted, fontSize = 9.sp, maxLines = 1)
+            Text("Loading route...", color = WatchColors.Muted, fontSize = 8.5.sp, maxLines = 1)
         }
     }
 }

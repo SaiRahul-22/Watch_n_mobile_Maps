@@ -5,9 +5,13 @@
         android:name="android.hardware.type.watch"
         android:required="true" />
 
-    <!-- The watch never uses the internet. Location is only for optional GPS fallback. -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!--
+        The watch asks for no location permission. The phone sends its location, route and
+        map tiles. INTERNET is used only for the local Wi-Fi link to the phone on the same
+        network, so the watch works without Google Play services. The watch downloads
+        nothing from the internet.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"
@@ -15,7 +19,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.WatchMaps"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
 
         <meta-data
             android:name="com.google.android.wearable.standalone"

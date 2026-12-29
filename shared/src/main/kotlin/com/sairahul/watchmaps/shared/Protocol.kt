@@ -78,6 +78,12 @@ data class LiveState(
     val etaSeconds: Double? = null,
     val nextTurnText: String? = null,
     val nextTurnDistanceMeters: Double? = null,
+    val nextTurnType: String? = null,
+    val nextTurnModifier: String? = null,
+    val thenTurnText: String? = null,
+    val thenTurnModifier: String? = null,
+    /** "car", "bike" or "foot". */
+    val profile: String? = null,
     /** Version of the route that belongs to this state. 0 means no route is shown. */
     val routeVersion: Int = 0,
     val offRoute: Boolean = false,
@@ -128,6 +134,11 @@ object StateCodec {
             etaSeconds = json.nullableDouble("etaSeconds"),
             nextTurnText = json.nullableString("nextTurnText"),
             nextTurnDistanceMeters = json.nullableDouble("nextTurnDistanceMeters"),
+            nextTurnType = json.nullableString("nextTurnType"),
+            nextTurnModifier = json.nullableString("nextTurnModifier"),
+            thenTurnText = json.nullableString("thenTurnText"),
+            thenTurnModifier = json.nullableString("thenTurnModifier"),
+            profile = json.nullableString("profile"),
             routeVersion = json.optInt("routeVersion", 0),
             offRoute = json.optBoolean("offRoute", false),
             message = json.nullableString("message"),
@@ -161,6 +172,11 @@ object StateCodec {
         put("etaSeconds", s.etaSeconds ?: JSONObject.NULL)
         put("nextTurnText", s.nextTurnText ?: JSONObject.NULL)
         put("nextTurnDistanceMeters", s.nextTurnDistanceMeters ?: JSONObject.NULL)
+        if (s.nextTurnType != null) put("nextTurnType", s.nextTurnType)
+        if (s.nextTurnModifier != null) put("nextTurnModifier", s.nextTurnModifier)
+        if (s.thenTurnText != null) put("thenTurnText", s.thenTurnText)
+        if (s.thenTurnModifier != null) put("thenTurnModifier", s.thenTurnModifier)
+        if (s.profile != null) put("profile", s.profile)
         put("routeVersion", s.routeVersion)
         put("offRoute", s.offRoute)
         put("message", s.message ?: JSONObject.NULL)

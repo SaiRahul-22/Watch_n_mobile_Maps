@@ -13,7 +13,6 @@ import com.sairahul.watchmaps.shared.StateCodec
 import com.sairahul.watchmaps.shared.TileCache
 import com.sairahul.watchmaps.shared.TileKey
 import com.sairahul.watchmaps.shared.TileMath
-import com.sairahul.watchmaps.shared.WatchLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -32,8 +31,6 @@ data class WatchUiState(
     /** Last route for [LiveState.routeVersion]. Kept on screen when the link drops. */
     val route: RouteData? = null,
     val phoneConnected: Boolean = false,
-    val permissionGranted: Boolean = false,
-    val fallbackGpsActive: Boolean = false,
     val center: LatLon = LatLon(20.0, 0.0),
     val zoom: Int = 16,
     val follow: Boolean = true,
@@ -44,20 +41,21 @@ data class WatchUiState(
 /**
  * State holder for the watch viewer.
  *
- * The watch never touches the internet. It asks the phone for only the tiles it is looking
- * at, caches them on disk, and never requests a cached tile again. All work stops between
- * onUiVisible() and onUiHidden(), which covers the screen going off.
+ * The watch never touches the internet and asks for no location permission. It links to the
+ * phone through the Wear OS data layer (Bluetooth or Wi-Fi) and also through a local Wi-Fi
+ * link, so it works even without Google Play services. The phone sends the location, route
+ * and map tiles. All work stops between onUiVisible() and onUiHidden().
  */
-class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallbacks {
+class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallbacks, WatchLanCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_watch", Application.MODE_PRIVATE)
     private val routeFile = File(app.filesDir, "last_route.json")
-    private val tileCache = TileCache(File(app.filesDir, "tiles"), maxBytes = WATCH_CACHE_BYTES)
+    private val tileCache = TileCache(File(app.filesDir, "tiles_carto"), maxBytes = WATCH_CACHE_BYTES)
 
     private val _ui = MutableStateFlow(restore())
     val ui: StateFlow<WatchUiState> = _ui.asStateFlow()
 
     private val bridge = WearWatchBridge(app, viewModelScope, this)
-    private val fallback = WatchLocationFallback(app) { location -> onFallbackLocation(location) }
+    private val lan = LanWatchClient(viewModelScope, this)
 
     private var visible = false
     private var tickerJob: Job? = null
@@ -76,13 +74,15 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         if (visible) return
         visible = true
         bridge.start()
+        lan.start()
         tickerJob?.cancel()
         tickerJob = viewModelScope.launch {
             while (isActive) {
                 // Hello also nudges the phone to resend state + route after a missed update.
                 bridge.sendHello()
                 val now = System.currentTimeMillis()
-                val connected = now - lastPhoneSeenAtMs <= PHONE_TIMEOUT_MS
+                val wearConnected = now - lastPhoneSeenAtMs <= PHONE_TIMEOUT_MS
+                val connected = wearConnected || lan.isConnected
                 if (_ui.value.phoneConnected != connected) {
                     _ui.update { it.copy(phoneConnected = connected) }
                 }
@@ -94,7 +94,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                     }
                     if (lastVisibleKeys.isNotEmpty()) ensureTiles(lastVisibleKeys)
                 }
-                updateFallbackGps(now)
                 delay(TICK_MS)
             }
         }
@@ -105,35 +104,17 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         visible = false
         tickerJob?.cancel()
         tickerJob = null
-        fallback.stop()
         bridge.stop()
+        lan.stop()
         lastPhoneSeenAtMs = 0L
-        _ui.update { it.copy(phoneConnected = false, fallbackGpsActive = false) }
+        _ui.update { it.copy(phoneConnected = false) }
     }
 
     override fun onCleared() {
         tickerJob?.cancel()
-        fallback.stop()
         bridge.stop()
+        lan.stop()
         super.onCleared()
-    }
-
-    // ---------------------------------------------------------------- permission
-
-    /** Asks for watch location permission once. It is only used for optional GPS fallback. */
-    fun maybeAskPermissionOnFirstRun(launchRequest: () -> Unit) {
-        if (_ui.value.permissionGranted) return
-        if (prefs.getBoolean(KEY_ASKED_LOCATION, false)) return
-        prefs.edit().putBoolean(KEY_ASKED_LOCATION, true).apply()
-        launchRequest()
-    }
-
-    fun setLocationPermission(granted: Boolean) {
-        _ui.update { it.copy(permissionGranted = granted) }
-        if (!granted) {
-            fallback.stop()
-            _ui.update { it.copy(fallbackGpsActive = false) }
-        }
     }
 
     // ---------------------------------------------------------------- camera
@@ -201,9 +182,21 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 withContext(Dispatchers.Main) { addTiles(loaded) }
             }
             for (key in toRequest) {
-                val sent = bridge.requestTile(key)
-                if (!sent) {
-                    synchronized(tileLock) { lastTileRequestAt[key] = 0L }
+                if (lan.isConnected) {
+                    // Same Wi-Fi link: ask the phone directly for the tile.
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val bytes = lan.fetchTile(key)
+                        if (bytes != null) {
+                            onTileReceived(key, bytes, viaWear = false)
+                        } else {
+                            synchronized(tileLock) { lastTileRequestAt[key] = 0L }
+                        }
+                    }
+                } else {
+                    val sent = bridge.requestTile(key)
+                    if (!sent) {
+                        synchronized(tileLock) { lastTileRequestAt[key] = 0L }
+                    }
                 }
             }
             if (lastTileRequestAt.size > 512) {
@@ -215,7 +208,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
     }
 
     override fun onTileReceived(key: TileKey, bytes: ByteArray) {
-        lastPhoneSeenAtMs = System.currentTimeMillis()
+        onTileReceived(key, bytes, viaWear = true)
+    }
+
+    private fun onTileReceived(key: TileKey, bytes: ByteArray, viaWear: Boolean) {
+        if (viaWear) lastPhoneSeenAtMs = System.currentTimeMillis()
         viewModelScope.launch(Dispatchers.IO) {
             // A tile already on disk is never downloaded again. If the phone pre-sent a tile
             // the watch already has, keep the cached copy.
@@ -228,7 +225,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             val bitmap = decodeTile(data) ?: return@launch
             withContext(Dispatchers.Main) {
                 addTiles(mapOf(key to bitmap))
-                if (!_ui.value.phoneConnected) _ui.update { it.copy(phoneConnected = true) }
+                if (viaWear && !_ui.value.phoneConnected) _ui.update { it.copy(phoneConnected = true) }
             }
         }
     }
@@ -261,13 +258,17 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
     // ---------------------------------------------------------------- phone state + route
 
     override fun onStateReceived(state: LiveState) {
-        viewModelScope.launch(Dispatchers.Main.immediate) { applyState(state) }
+        viewModelScope.launch(Dispatchers.Main.immediate) { applyState(state, viaWear = true) }
     }
 
-    private fun applyState(state: LiveState) {
+    private fun applyState(state: LiveState, viaWear: Boolean) {
         if (!visible) return
-        lastPhoneSeenAtMs = System.currentTimeMillis()
+        if (viaWear) lastPhoneSeenAtMs = System.currentTimeMillis()
         val old = _ui.value
+        // Ignore an older state when the two links deliver updates out of order.
+        if (old.state != null && state.sentAtMs > 0 && old.state.sentAtMs > 0 && state.sentAtMs < old.state.sentAtMs) {
+            return
+        }
         val started = state.navActive && old.state?.navActive != true
         val position = state.position
         val destination = destinationOf(state)
@@ -310,7 +311,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
     }
 
     override fun onRouteReceived(version: Int, bytes: ByteArray) {
-        lastPhoneSeenAtMs = System.currentTimeMillis()
+        onRouteReceived(version, bytes, viaWear = true)
+    }
+
+    private fun onRouteReceived(version: Int, bytes: ByteArray, viaWear: Boolean) {
+        if (viaWear) lastPhoneSeenAtMs = System.currentTimeMillis()
         viewModelScope.launch(Dispatchers.Main.immediate) {
             if (!visible) return@launch
             val route = RouteCodec.decode(bytes) ?: return@launch
@@ -319,7 +324,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             _ui.update { s ->
                 val preview = s.state?.navActive != true && s.state?.arrived != true
                 if (preview) {
-                    // Preview route: fit the whole walk on screen until navigation starts.
+                    // Preview route: fit the whole route on screen until navigation starts.
                     val (fitCenter, fitZoom) = routeFit(route)
                     s.copy(route = route, phoneConnected = true, center = fitCenter, zoom = fitZoom, follow = false)
                 } else {
@@ -335,7 +340,19 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
     private fun requestRouteThrottled(nowMs: Long) {
         if (nowMs - lastRouteRequestAtMs < ROUTE_REQUEST_GAP_MS) return
         lastRouteRequestAtMs = nowMs
-        viewModelScope.launch { bridge.requestRoute() }
+        viewModelScope.launch {
+            if (lan.isConnected) {
+                val version = _ui.value.state?.routeVersion ?: 0
+                if (version > 0) {
+                    val bytes = lan.fetchRoute(version)
+                    if (bytes != null) {
+                        onRouteReceived(version, bytes, viaWear = false)
+                        return@launch
+                    }
+                }
+            }
+            bridge.requestRoute()
+        }
     }
 
     /** Center and integer zoom that show the whole route inside the 402 x 476 screen. */
@@ -367,28 +384,18 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         return LatLon(lat, lon).takeIf { it.isValid }
     }
 
-    // ---------------------------------------------------------------- watch GPS fallback
+    // ---------------------------------------------------------------- LAN link callbacks
 
-    private fun updateFallbackGps(nowMs: Long) {
-        val s = _ui.value
-        val live = s.state
-        val locAge = if (live != null && live.locationAtMs > 0L) nowMs - live.locationAtMs else Long.MAX_VALUE
-        val needed = visible && s.permissionGranted && s.phoneConnected && live != null && live.navActive &&
-            (live.position == null || live.locationSource == "watch" || locAge > FALLBACK_AFTER_MS)
-        if (needed) {
-            fallback.start()
-        } else {
-            fallback.stop()
-        }
-        val running = fallback.isRunning
-        if (s.fallbackGpsActive != running) {
-            _ui.update { it.copy(fallbackGpsActive = running) }
-        }
+    override fun onLanState(state: LiveState) {
+        viewModelScope.launch(Dispatchers.Main.immediate) { applyState(state, viaWear = false) }
     }
 
-    private fun onFallbackLocation(location: WatchLocation) {
-        if (!visible) return
-        viewModelScope.launch { bridge.sendWatchLocation(location) }
+    override fun onLanRoute(version: Int, bytes: ByteArray) {
+        onRouteReceived(version, bytes, viaWear = false)
+    }
+
+    override fun onLanTile(key: TileKey, bytes: ByteArray) {
+        onTileReceived(key, bytes, viaWear = false)
     }
 
     // ---------------------------------------------------------------- persistence
@@ -427,10 +434,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         const val PHONE_TIMEOUT_MS = 10_000L
         const val TILE_RETRY_MS = 8_000L
         const val ROUTE_REQUEST_GAP_MS = 2_000L
-        const val FALLBACK_AFTER_MS = 10_000L
         const val MAX_MEMORY_TILES = 36
         const val WATCH_CACHE_BYTES = 48L * 1024L * 1024L
         private const val KEY_STATE = "last_live_state"
-        private const val KEY_ASKED_LOCATION = "asked_location"
     }
 }
