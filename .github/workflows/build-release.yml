@@ -71,7 +71,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Add Watch Maps phone, watch, and shared source"
+              git commit -m "Update Watch Maps source to 1.2.1 (OpenStreetMap tiles)"
               git push origin HEAD:main
             fi
           else
@@ -88,34 +88,34 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/WatchMaps-Phone-1.2.0.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/WatchMaps-Watch-1.2.0.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/WatchMaps-Phone-1.2.1.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/WatchMaps-Watch-1.2.1.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
+          tag_name: v1.2.1
           target_commitish: main
-          name: Watch Maps 1.2.0
+          name: Watch Maps 1.2.1
           body: |
-            Watch Maps 1.2.0 adds a new map look, car/bike/walk routes and turn-by-turn navigation, and fixes the phone-watch link.
+            Watch Maps 1.2.1 fixes the blank map on the phone and watch. CARTO tiles now need an API key, so the apps use standard OpenStreetMap tiles with no key.
 
-            - New map style: CARTO dark and light basemaps with a dark mode button and a current location button.
+            - Map fixed: free OpenStreetMap tiles load on the phone and watch again, with a dark mode button and a current location button.
             - Search bar with Photon suggestions as you type and tolerance for small spelling mistakes.
             - Car, Bike and Walk route buttons with time for each mode.
             - Turn-by-turn navigation on the phone: green card with turn arrow, distance and street name, "Then" line, and a bottom bar with live time, distance and arrival time. Live route, next turn, distance and time on the watch too.
             - Watch and phone link: Wear OS data layer (Bluetooth or Wi-Fi) plus a same-Wi-Fi fallback link that works without Google Play services. A green dot shows when connected, grey when not.
             - The watch no longer asks for location permission and has no location access.
 
-            - `WatchMaps-Phone-1.2.0.apk`: install on the Android phone (Android 8.0 or newer).
-            - `WatchMaps-Watch-1.2.0.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
+            - `WatchMaps-Phone-1.2.1.apk`: install on the Android phone (Android 8.0 or newer).
+            - `WatchMaps-Watch-1.2.1.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
 
-            Both APKs are signed with the same key in `keystore/`, so they install as updates over 1.1.0.
+            Both APKs are signed with the same key in `keystore/`, so they install as updates over 1.2.0 and 1.1.0.
             Install and connection steps are in the README.
 
-            Map tiles © OpenStreetMap contributors © CARTO. Search by Photon. Routes by FOSSGIS OSRM (car, bike, foot).
+            Map tiles © OpenStreetMap contributors. Search by Photon. Routes by FOSSGIS OSRM (car, bike, foot).
           files: |
-            release/WatchMaps-Phone-1.2.0.apk
-            release/WatchMaps-Watch-1.2.0.apk
+            release/WatchMaps-Phone-1.2.1.apk
+            release/WatchMaps-Watch-1.2.1.apk
           fail_on_unmatched_files: true
