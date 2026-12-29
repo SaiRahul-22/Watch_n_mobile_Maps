@@ -2,9 +2,11 @@ package com.sairahul.watchmaps.watch
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,6 +25,16 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.ui.collectAsStateWithLifecycle()
+            // Keep the watch screen on while a route is set (preview or navigating).
+            // The phone screen may sleep, but the watch stays awake until arrival or cancel.
+            val keepAwake = state.state?.let { it.routeVersion > 0 && !it.arrived } == true
+            LaunchedEffect(keepAwake) {
+                if (keepAwake) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
             MaterialTheme {
                 WatchScreen(
                     state = state,
@@ -42,6 +54,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         viewModel.onUiHidden()
         super.onStop()
     }

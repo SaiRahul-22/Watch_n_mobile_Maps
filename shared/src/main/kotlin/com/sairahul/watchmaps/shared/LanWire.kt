@@ -25,6 +25,11 @@ object LanWire {
     const val CMD_TILE_PREFIX = "TILE "
     const val MAX_FRAME_BYTES = 2 * 1024 * 1024
 
+    /** Service name and UUID for the direct Bluetooth link between the phone and the watch. */
+    const val BT_SERVICE_NAME = "WatchMaps"
+    const val BT_UUID_STRING = "6f1c6a2e-8f0b-4d5a-9c3e-2b7d1a4e9f10"
+    val BT_UUID: java.util.UUID = java.util.UUID.fromString(BT_UUID_STRING)
+
     /** True when a discovery reply names a usable port. */
     fun parseDiscoveryReply(text: String): Int? {
         if (!text.startsWith(DISCOVER_REPLY_PREFIX)) return null

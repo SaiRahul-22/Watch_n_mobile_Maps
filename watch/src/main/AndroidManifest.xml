@@ -10,8 +10,11 @@
         map tiles. INTERNET is used only for the local Wi-Fi link to the phone on the same
         network, so the watch works without Google Play services. The watch downloads
         nothing from the internet.
+        BLUETOOTH is used only for the direct Bluetooth link to the paired phone app.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
 
     <application
         android:allowBackup="false"

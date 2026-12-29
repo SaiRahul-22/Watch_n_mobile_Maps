@@ -56,6 +56,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     private val bridge = WearWatchBridge(app, viewModelScope, this)
     private val lan = LanWatchClient(viewModelScope, this)
+    private val bt = BtWatchClient(app, viewModelScope, this)
 
     private var visible = false
     private var tickerJob: Job? = null
@@ -75,6 +76,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         visible = true
         bridge.start()
         lan.start()
+        bt.start()
         tickerJob?.cancel()
         tickerJob = viewModelScope.launch {
             while (isActive) {
@@ -82,7 +84,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 bridge.sendHello()
                 val now = System.currentTimeMillis()
                 val wearConnected = now - lastPhoneSeenAtMs <= PHONE_TIMEOUT_MS
-                val connected = wearConnected || lan.isConnected
+                val connected = wearConnected || lan.isConnected || bt.isConnected
                 if (_ui.value.phoneConnected != connected) {
                     _ui.update { it.copy(phoneConnected = connected) }
                 }
@@ -106,6 +108,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         tickerJob = null
         bridge.stop()
         lan.stop()
+        bt.stop()
         lastPhoneSeenAtMs = 0L
         _ui.update { it.copy(phoneConnected = false) }
     }
@@ -114,6 +117,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         tickerJob?.cancel()
         bridge.stop()
         lan.stop()
+        bt.stop()
         super.onCleared()
     }
 
@@ -182,14 +186,16 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 withContext(Dispatchers.Main) { addTiles(loaded) }
             }
             for (key in toRequest) {
-                if (lan.isConnected) {
-                    // Same Wi-Fi link: ask the phone directly for the tile.
+                if (lan.isConnected || bt.isConnected) {
+                    // Direct link (Wi-Fi or Bluetooth): ask the phone for the tile.
+                    val useLan = lan.isConnected
                     viewModelScope.launch(Dispatchers.IO) {
-                        val bytes = lan.fetchTile(key)
+                        val bytes = if (useLan) lan.fetchTile(key) else bt.fetchTile(key)
                         if (bytes != null) {
                             onTileReceived(key, bytes, viaWear = false)
                         } else {
-                            synchronized(tileLock) { lastTileRequestAt[key] = 0L }
+                            val sent = bridge.requestTile(key)
+                            if (!sent) synchronized(tileLock) { lastTileRequestAt[key] = 0L }
                         }
                     }
                 } else {
@@ -341,14 +347,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         if (nowMs - lastRouteRequestAtMs < ROUTE_REQUEST_GAP_MS) return
         lastRouteRequestAtMs = nowMs
         viewModelScope.launch {
-            if (lan.isConnected) {
-                val version = _ui.value.state?.routeVersion ?: 0
-                if (version > 0) {
-                    val bytes = lan.fetchRoute(version)
-                    if (bytes != null) {
-                        onRouteReceived(version, bytes, viaWear = false)
-                        return@launch
-                    }
+            val version = _ui.value.state?.routeVersion ?: 0
+            if (version > 0 && (lan.isConnected || bt.isConnected)) {
+                val bytes = if (lan.isConnected) lan.fetchRoute(version) else bt.fetchRoute(version)
+                if (bytes != null) {
+                    onRouteReceived(version, bytes, viaWear = false)
+                    return@launch
                 }
             }
             bridge.requestRoute()

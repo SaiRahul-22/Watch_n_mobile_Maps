@@ -4,16 +4,13 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import com.sairahul.watchmaps.shared.LanWire
 import com.sairahul.watchmaps.shared.LiveState
-import com.sairahul.watchmaps.shared.RouteCodec
 import com.sairahul.watchmaps.shared.RouteData
-import com.sairahul.watchmaps.shared.StateCodec
 import com.sairahul.watchmaps.shared.TileKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.io.BufferedInputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -21,7 +18,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 
-/** Callbacks the phone app provides to the local Wi-Fi link. */
+/** Callbacks the phone app provides to its local links (Wi-Fi and Bluetooth). */
 interface LanPhoneCallbacks {
     fun lanState(): LiveState
     fun lanRoute(version: Int): RouteData?
@@ -33,15 +30,16 @@ interface LanPhoneCallbacks {
  * Local Wi-Fi link to the watch, used together with the Wear OS data layer.
  *
  * The phone listens for a UDP discovery broadcast and then serves small requests over TCP:
- * live state, the current route and map tiles. Nothing leaves the local network and the
- * server only runs while the phone UI is visible.
+ * live state, the current route and map tiles. Nothing leaves the local network. It runs
+ * while the phone UI is visible or while a route is active.
  */
 class LanPhoneServer(
     context: Context,
     private val scope: CoroutineScope,
-    private val callbacks: LanPhoneCallbacks
+    callbacks: LanPhoneCallbacks
 ) {
     private val appContext = context.applicationContext
+    private val handler = LocalClientHandler(callbacks)
     private var serverJob: Job? = null
     private var discoveryJob: Job? = null
 
@@ -139,36 +137,8 @@ class LanPhoneServer(
             socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val line = LanWire.readLine(input) ?: return
             val remote = socket.inetAddress?.hostAddress.orEmpty()
-            callbacks.lanWatchSeen(remote)
-            val command = line.trim()
-            when {
-                command == LanWire.CMD_PING -> LanWire.writeFrame(output, true, ByteArray(0))
-                command == LanWire.CMD_STATE -> {
-                    val data = StateCodec.encode(callbacks.lanState())
-                    LanWire.writeFrame(output, true, data)
-                }
-                command.startsWith(LanWire.CMD_ROUTE_PREFIX) -> {
-                    val version = command.removePrefix(LanWire.CMD_ROUTE_PREFIX).trim().toIntOrNull()
-                    val route = version?.let { callbacks.lanRoute(it) }
-                    if (route == null) {
-                        LanWire.writeFrame(output, false, "No route".toByteArray(Charsets.UTF_8))
-                    } else {
-                        LanWire.writeFrame(output, true, RouteCodec.encode(route))
-                    }
-                }
-                command.startsWith(LanWire.CMD_TILE_PREFIX) -> {
-                    val key = TileKey.parse(command.removePrefix(LanWire.CMD_TILE_PREFIX).trim())
-                    val bytes = key?.let { runBlocking { callbacks.lanTile(it) } }
-                    if (bytes == null) {
-                        LanWire.writeFrame(output, false, "No tile".toByteArray(Charsets.UTF_8))
-                    } else {
-                        LanWire.writeFrame(output, true, bytes)
-                    }
-                }
-                else -> LanWire.writeFrame(output, false, "Unknown command".toByteArray(Charsets.UTF_8))
-            }
+            handler.handle(input, output, remote)
         } catch (_: Exception) {
         } finally {
             runCatching { socket.close() }

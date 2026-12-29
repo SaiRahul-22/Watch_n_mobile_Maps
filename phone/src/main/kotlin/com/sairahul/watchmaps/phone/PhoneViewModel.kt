@@ -44,6 +44,7 @@ data class PhoneUiState(
     val darkMode: Boolean = true,
     val userLocation: LatLon? = null,
     val userBearing: Float? = null,
+    val speedMps: Float? = null,
     val locationSource: String? = null,
     val followUser: Boolean = true,
     val networkAvailable: Boolean = true,
@@ -113,6 +114,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     private val wear = WearPhoneBridge(app, viewModelScope, this)
     private val lanServer = LanPhoneServer(app, viewModelScope, this)
+    private val btServer = BluetoothPhoneServer(app, viewModelScope, this)
     private val tracker = PhoneLocationTracker(app) { location -> onPhoneFix(location) }
     private val networkJob: Job = viewModelScope.launch {
         networkMonitor.online.collect { online ->
@@ -124,9 +126,14 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private var lanLastSeenAtMs = 0L
 
     private var visible = false
+    /** True from the moment a destination is set until arrival or cancel. Keeps the link + GPS up. */
+    private var sessionActive = false
+    private val linkActive: Boolean get() = visible || sessionActive
     private var tickerJob: Job? = null
     private var lastPhoneFixAtMs = 0L
     private var lastAnyFixAtMs = 0L
+    private var lastFixPoint: LatLon? = null
+    private var lastFixTimeMs = 0L
     private var lastRerouteAtMs = 0L
     private var rerouteInFlight = false
     private var routeRequestToken = 0
@@ -143,13 +150,29 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         networkMonitor.start()
         wear.start()
         lanServer.start()
+        btServer.start()
         if (_ui.value.locationPermissionGranted) tracker.start()
+        startTicker()
         sendStateAsync()
-        tickerJob?.cancel()
+    }
+
+    fun onUiHidden() {
+        if (!visible) return
+        visible = false
+        suggestionJob?.cancel()
+        suggestionJob = null
+        // A destination is set: keep GPS, the watch link and the foreground service alive
+        // while the phone screen is off. Otherwise stop all background work.
+        if (!sessionActive) stopLink()
+    }
+
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
         tickerJob = viewModelScope.launch {
             while (isActive) {
+                btServer.restartIfNeeded()
                 val nodes = refreshWatchConnection()
-                if (nodes.isNotEmpty()) {
+                if (linkActive && nodes.isNotEmpty()) {
                     wear.sendState(nodes.map { it.id }, buildLiveState())
                 }
                 delay(HEARTBEAT_MS)
@@ -157,9 +180,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
     }
 
-    fun onUiHidden() {
-        if (!visible) return
-        visible = false
+    private fun stopLink() {
         tickerJob?.cancel()
         tickerJob = null
         suggestionJob?.cancel()
@@ -168,16 +189,37 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         networkMonitor.stop()
         wear.stop()
         lanServer.stop()
+        btServer.stop()
         lanLastSeenAtMs = 0L
         _ui.update { it.copy(watchConnected = false, watchTransport = null) }
     }
 
+    /** Starts or stops the background navigation session (foreground service + link + GPS). */
+    private fun setSessionActive(active: Boolean) {
+        if (sessionActive == active) return
+        sessionActive = active
+        val canRunBackground = active && _ui.value.locationPermissionGranted
+        if (active) {
+            if (canRunBackground) NavigationService.start(getApplication())
+            if (_ui.value.locationPermissionGranted) tracker.start()
+            if (!visible) {
+                networkMonitor.start()
+                wear.start()
+                lanServer.start()
+                btServer.start()
+            }
+            startTicker()
+        } else {
+            NavigationService.stop(getApplication())
+            if (!visible) stopLink()
+        }
+    }
+
     override fun onCleared() {
         suggestionJob?.cancel()
-        tracker.stop()
-        networkMonitor.stop()
-        wear.stop()
-        lanServer.stop()
+        sessionActive = false
+        NavigationService.stop(getApplication())
+        stopLink()
         networkJob.cancel()
         super.onCleared()
     }
@@ -231,6 +273,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             prefs.edit().putBoolean(KEY_DARK_MODE, dark).apply()
             state.copy(darkMode = dark)
         }
+        // Send the new theme to the watch at once.
+        sendStateAsync()
     }
 
     // ---------------------------------------------------------------- location
@@ -253,10 +297,24 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         }
         val now = System.currentTimeMillis()
         lastAnyFixAtMs = now
+        // Speed for the tiny watch speedometer. Use the GPS speed when present,
+        // otherwise derive it from the last fix.
+        var effectiveSpeed = speed
+        if (effectiveSpeed == null || effectiveSpeed < 0f) {
+            val prev = lastFixPoint
+            val dt = (now - lastFixTimeMs) / 1000.0
+            if (prev != null && dt in 0.3..10.0) {
+                effectiveSpeed = (haversineMeters(prev, point) / dt).toFloat()
+            }
+        }
+        effectiveSpeed = effectiveSpeed?.takeIf { it.isFinite() }?.coerceIn(0f, 80f)
+        lastFixPoint = point
+        lastFixTimeMs = now
         _ui.update {
             it.copy(
                 userLocation = point,
                 userBearing = effectiveBearing,
+                speedMps = effectiveSpeed ?: it.speedMps,
                 locationSource = source,
                 offRoute = it.offRoute
             )
@@ -345,6 +403,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             )
         }
         if (trimmed.length < 2) return
+        // A pasted latitude/longitude pair needs no network and no debounce.
+        searchClient.parseCoordinates(trimmed)?.let { coord ->
+            _ui.update { if (token == searchToken) it.copy(searchResults = listOf(coord), isSearching = false, searchError = null) else it }
+            return
+        }
         suggestionJob = viewModelScope.launch {
             delay(SUGGEST_DEBOUNCE_MS)
             if (token != searchToken) return@launch
@@ -384,6 +447,13 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val query = _ui.value.searchQuery.trim()
         if (query.length < 2) {
             _ui.update { it.copy(searchError = "Type at least 2 characters.") }
+            return
+        }
+        // A pasted latitude/longitude pair is a valid destination without a network.
+        searchClient.parseCoordinates(query)?.let { coord ->
+            suggestionJob?.cancel()
+            searchToken++
+            _ui.update { it.copy(isSearching = false, searchResults = listOf(coord), searchError = null) }
             return
         }
         val near = _ui.value.userLocation
@@ -484,6 +554,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 message = null
             )
         }
+        // Keep GPS, the watch link and the foreground service alive while this route is set.
+        setSessionActive(true)
         sendStateAsync()
         planRoute(place, token, selectedMode)
     }
@@ -719,6 +791,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 followUser = false
             )
         }
+        setSessionActive(false)
         sendStateAsync()
     }
 
@@ -766,6 +839,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                         message = null
                     )
                 }
+                // Destination reached: the phone and watch may sleep again.
+                setSessionActive(false)
                 sendStateAsync()
             }
             NavAction.REROUTE -> {
@@ -839,6 +914,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             lat = s.userLocation?.lat,
             lon = s.userLocation?.lon,
             bearingDegrees = s.userBearing,
+            speedMps = s.speedMps,
             locationSource = s.locationSource,
             locationAtMs = lastAnyFixAtMs,
             sentAtMs = System.currentTimeMillis()
@@ -857,6 +933,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     distanceRemainingMeters = route?.distanceMeters,
                     etaSeconds = route?.durationSeconds,
                     profile = route?.profile ?: s.mode.profile,
+                    darkMode = s.darkMode,
                     message = when {
                         !s.networkAvailable -> "Phone has no internet"
                         s.status == NavStatus.PREVIEW && route != null -> "Route ready. Start on phone."
@@ -883,6 +960,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     thenTurnModifier = s.thenTurnModifier,
                     offRoute = s.offRoute,
                     profile = route?.profile ?: s.mode.profile,
+                    darkMode = s.darkMode,
                     message = when {
                         s.rerouting -> "Re-routing..."
                         s.offRoute -> "Off route. Finding a new way..."
@@ -905,7 +983,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     nextTurnText = "Arrived at destination",
                     nextTurnDistanceMeters = 0.0,
                     nextTurnType = "arrive",
-                    profile = route?.profile ?: s.mode.profile
+                    profile = route?.profile ?: s.mode.profile,
+                    darkMode = s.darkMode
                 )
             }
         }
@@ -919,19 +998,19 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     }
 
     private fun sendStateAsync() {
-        if (!visible) return
+        if (!linkActive) return
         viewModelScope.launch { sendStateNow() }
     }
 
     private suspend fun sendStateNow() {
-        if (!visible) return
+        if (!linkActive) return
         val nodes = wear.connectedWatchNodes()
         if (nodes.isEmpty()) return
         wear.sendState(nodes.map { it.id }, buildLiveState())
     }
 
     private suspend fun sendRouteToAll(route: RouteData) {
-        if (!visible) return
+        if (!linkActive) return
         for (node in wear.connectedWatchNodes()) {
             wear.sendRoute(node.id, route)
         }
@@ -942,7 +1021,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val nodes = wear.connectedWatchNodes()
         if (nodes.isEmpty()) return
         tileStore.sendCachedTilesAlongRoute(route) { key, bytes ->
-            if (!visible) return@sendCachedTilesAlongRoute false
+            if (!linkActive) return@sendCachedTilesAlongRoute false
             var any = false
             for (node in nodes) {
                 if (wear.sendTile(node.id, key, bytes)) any = true
@@ -955,14 +1034,14 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val nodes = wear.connectedWatchNodes()
         val now = System.currentTimeMillis()
         val wearConnected = nodes.isNotEmpty()
-        val lanConnected = visible && lanLastSeenAtMs > 0L && now - lanLastSeenAtMs <= LAN_TIMEOUT_MS
-        val connected = wearConnected || lanConnected
-        val transport = when {
-            wearConnected && lanConnected -> "Wear + Wi-Fi"
-            wearConnected -> "Bluetooth/Wi-Fi"
-            lanConnected -> "Wi-Fi"
-            else -> null
-        }
+        val lanConnected = linkActive && lanLastSeenAtMs > 0L && now - lanLastSeenAtMs <= LAN_TIMEOUT_MS
+        val btConnected = btServer.isConnected
+        val connected = wearConnected || lanConnected || btConnected
+        val links = ArrayList<String>(3)
+        if (wearConnected) links += "Wear"
+        if (btConnected) links += "Bluetooth"
+        if (lanConnected) links += "Wi-Fi"
+        val transport = if (links.isEmpty()) null else links.joinToString(" + ")
         val name = if (wearConnected) nodes.firstOrNull()?.name?.takeIf { it.isNotBlank() } else null
         val wasConnected = _ui.value.watchConnected
         _ui.update {
@@ -979,7 +1058,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     }
 
     override fun onWatchHello(nodeId: String) {
-        if (!visible) return
+        if (!linkActive) return
         viewModelScope.launch {
             _ui.update { it.copy(watchConnected = true, watchTransport = _ui.value.watchTransport ?: "Bluetooth/Wi-Fi") }
             routeForWatch()?.let { wear.sendRoute(nodeId, it) }
@@ -988,15 +1067,15 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     }
 
     override fun onTileRequest(nodeId: String, key: TileKey) {
-        if (!visible) return
+        if (!linkActive) return
         viewModelScope.launch {
             val bytes = tileStore.getTile(key) ?: return@launch
-            if (visible) wear.sendTile(nodeId, key, bytes)
+            if (linkActive) wear.sendTile(nodeId, key, bytes)
         }
     }
 
     override fun onRouteRequest(nodeId: String) {
-        if (!visible) return
+        if (!linkActive) return
         viewModelScope.launch {
             routeForWatch()?.let { wear.sendRoute(nodeId, it) }
         }
@@ -1006,11 +1085,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     override fun lanWatchSeen(remoteAddress: String) {
         lanLastSeenAtMs = System.currentTimeMillis()
-        if (!visible) return
+        if (!linkActive) return
         if (!_ui.value.watchConnected || _ui.value.watchTransport == null) {
             viewModelScope.launch(Dispatchers.Main.immediate) {
-                if (visible && !_ui.value.watchConnected) {
-                    _ui.update { it.copy(watchConnected = true, watchTransport = it.watchTransport ?: "Wi-Fi") }
+                if (linkActive && !_ui.value.watchConnected) {
+                    _ui.update { it.copy(watchConnected = true, watchTransport = it.watchTransport ?: "Bluetooth/Wi-Fi") }
                 }
             }
         }

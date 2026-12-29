@@ -1,12 +1,16 @@
 package com.sairahul.watchmaps.watch
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -54,20 +59,71 @@ import com.sairahul.watchmaps.shared.TileKey
 import com.sairahul.watchmaps.shared.TileMath
 import com.sairahul.watchmaps.shared.formatDistance
 import com.sairahul.watchmaps.shared.formatDuration
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
-private object WatchColors {
-    val Bg = Color(0xFF0B1220)
-    val Card = Color(0xE60B1220)
-    val Text = Color(0xFFF0F6FC)
-    val Soft = Color(0xFFCBD8E8)
-    val Muted = Color(0xFF9FB0C7)
-    val Accent = Color(0xFF4FC3F7)
-    val Green = Color(0xFF34D399)
-    val Grey = Color(0xFF9AA7B8)
-    val Amber = Color(0xFFFFD54F)
-    val Red = Color(0xFFFF8A80)
-    val GreenCard = Color(0xF20B6E4F)
-}
+/** Colours for the dark and light watch themes. The phone theme is followed. */
+private data class WatchPalette(
+    val bg: Color,
+    val card: Color,
+    val cardBorder: Color,
+    val text: Color,
+    val soft: Color,
+    val muted: Color,
+    val accent: Color,
+    val green: Color,
+    val grey: Color,
+    val amber: Color,
+    val red: Color,
+    val greenCard: Color,
+    val buttonBg: Color,
+    val buttonBorder: Color,
+    val casing: Color,
+    val attributionBg: Color,
+    val dotBg: Color
+)
+
+private val DarkWatch = WatchPalette(
+    bg = Color(0xFF0B1220),
+    card = Color(0xE60B1220),
+    cardBorder = Color(0x384FC3F7),
+    text = Color(0xFFF0F6FC),
+    soft = Color(0xFFCBD8E8),
+    muted = Color(0xFF9FB0C7),
+    accent = Color(0xFF4FC3F7),
+    green = Color(0xFF34D399),
+    grey = Color(0xFF9AA7B8),
+    amber = Color(0xFFFFD54F),
+    red = Color(0xFFFF8A80),
+    greenCard = Color(0xF20B6E4F),
+    buttonBg = Color(0x33111A2B),
+    buttonBorder = Color(0x994FC3F7),
+    casing = Color(0xCC000000),
+    attributionBg = Color(0xCC0B1220),
+    dotBg = Color(0xE60B1220)
+)
+
+private val LightWatch = WatchPalette(
+    bg = Color(0xFFEFF3F7),
+    card = Color(0xF2FFFFFF),
+    cardBorder = Color(0x331A73E8),
+    text = Color(0xFF15202B),
+    soft = Color(0xFF34495E),
+    muted = Color(0xFF5F6B7A),
+    accent = Color(0xFF1A73E8),
+    green = Color(0xFF188038),
+    grey = Color(0xFF7A8796),
+    amber = Color(0xFFB06000),
+    red = Color(0xFFD93025),
+    greenCard = Color(0xF20B6E4F),
+    buttonBg = Color(0x55FFFFFF),
+    buttonBorder = Color(0xAA1A73E8),
+    casing = Color(0xCCFFFFFF),
+    attributionBg = Color(0xCCFFFFFF),
+    dotBg = Color(0xE6FFFFFF)
+)
 
 private fun modeLabel(profile: String?): String = when (profile) {
     "car" -> "Car"
@@ -96,10 +152,18 @@ private fun turnGlyph(type: String?, modifier: String?): String {
     }
 }
 
+private fun clockTime(etaSeconds: Double?): String {
+    if (etaSeconds == null || etaSeconds <= 0.0) return ""
+    val time = System.currentTimeMillis() + (etaSeconds * 1000.0).toLong()
+    return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(time))
+}
+
 /**
  * Full-screen live map for the 402 x 476 rectangular watch screen.
- * Tiles are drawn on a Compose Canvas with the shared tile math. Drag pans; big + / - / recenter
- * buttons sit at the top right so they never overlap the route summary.
+ * Tiles are drawn on a Compose Canvas with the shared tile math. One finger drags, two fingers
+ * pinch to zoom. Small transparent + / - buttons sit in one horizontal row; a long press on
+ * the location button hides or shows them. While a route is active a tiny round speedometer
+ * shows the speed in km/h.
  */
 @Composable
 fun WatchScreen(
@@ -112,6 +176,11 @@ fun WatchScreen(
 ) {
     var widthPx by remember { mutableStateOf(0) }
     var heightPx by remember { mutableStateOf(0) }
+    var showZoomButtons by remember { mutableStateOf(true) }
+    var zoomAccum by remember { mutableStateOf(0f) }
+
+    val dark = state.state?.darkMode ?: true
+    val colors = if (dark) DarkWatch else LightWatch
 
     val visible = remember(state.center, state.zoom, widthPx, heightPx) {
         if (widthPx <= 0 || heightPx <= 0) {
@@ -125,27 +194,45 @@ fun WatchScreen(
         if (visibleKeys.isNotEmpty()) onVisibleTiles(visibleKeys)
     }
 
-    val tilePaint = remember {
+    val tilePaint = remember(dark) {
         Paint().apply {
             isAntiAlias = true
             isFilterBitmap = true
-            // OSM tiles are light. Invert them on the watch for a dark night map.
-            colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
-                -1f, 0f, 0f, 0f, 255f,
-                0f, -1f, 0f, 0f, 255f,
-                0f, 0f, -1f, 0f, 255f,
-                0f, 0f, 0f, 1f, 0f
-            )))
+            // OSM tiles are light. Invert them on the watch only in dark mode.
+            colorFilter = if (dark) {
+                ColorMatrixColorFilter(
+                    ColorMatrix(
+                        floatArrayOf(
+                            -1f, 0f, 0f, 0f, 255f,
+                            0f, -1f, 0f, 0f, 255f,
+                            0f, 0f, -1f, 0f, 255f,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            } else {
+                null
+            }
         }
     }
-    val dragModifier = Modifier.pointerInput(Unit) {
-        detectDragGestures { change, dragAmount ->
-            change.consume()
-            onDrag(dragAmount.x, dragAmount.y)
+    val gestureModifier = Modifier.pointerInput(Unit) {
+        detectTransformGestures { _, pan, zoom, _ ->
+            if (pan.x != 0f || pan.y != 0f) onDrag(pan.x, pan.y)
+            if (zoom != 1f) {
+                zoomAccum += (zoom - 1f)
+                while (zoomAccum >= 0.35f) {
+                    zoomAccum -= 0.35f
+                    onZoomIn()
+                }
+                while (zoomAccum <= -0.35f) {
+                    zoomAccum += 0.35f
+                    onZoomOut()
+                }
+            }
         }
     }
 
-    Box(Modifier.fillMaxSize().background(WatchColors.Bg)) {
+    Box(Modifier.fillMaxSize().background(colors.bg)) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -153,9 +240,9 @@ fun WatchScreen(
                     widthPx = it.width
                     heightPx = it.height
                 }
-                .then(dragModifier)
+                .then(gestureModifier)
         ) {
-            // 1. Cached tiles. Missing tiles stay as dark background; the phone is asked for them.
+            // 1. Cached tiles. Missing tiles stay as background; the phone is asked for them.
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
                 for (placement in visible) {
@@ -182,7 +269,7 @@ fun WatchScreen(
                 val lineColor = routeColor(route.profile)
                 drawPath(
                     path = path,
-                    color = Color(0xCC000000),
+                    color = colors.casing,
                     style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
@@ -195,7 +282,7 @@ fun WatchScreen(
                 val (dx, dy) = TileMath.latLonToScreen(route.destination, state.center, state.zoom, size.width, size.height)
                 val center = Offset(dx, dy)
                 drawCircle(Color.White, radius = 8.dp.toPx(), center = center)
-                drawCircle(WatchColors.Red, radius = 6.dp.toPx(), center = center)
+                drawCircle(colors.red, radius = 6.dp.toPx(), center = center)
                 drawCircle(Color.White, radius = 1.6.dp.toPx(), center = center)
             }
 
@@ -203,7 +290,7 @@ fun WatchScreen(
             state.state?.position?.let { position ->
                 val (ux, uy) = TileMath.latLonToScreen(position, state.center, state.zoom, size.width, size.height)
                 val userCenter = Offset(ux, uy)
-                drawCircle(WatchColors.Accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
+                drawCircle(colors.accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
                 val bearing = state.state.bearingDegrees
                 if (bearing != null) {
                     rotate(degrees = bearing, pivot = userCenter) {
@@ -213,7 +300,7 @@ fun WatchScreen(
                             lineTo(ux + 6.dp.toPx(), uy - 10.dp.toPx())
                             close()
                         }
-                        drawPath(arrow, WatchColors.Accent)
+                        drawPath(arrow, colors.accent)
                     }
                 }
                 drawCircle(Color.White, radius = 8.5.dp.toPx(), center = userCenter)
@@ -229,10 +316,10 @@ fun WatchScreen(
                 .padding(start = 10.dp, end = 66.dp, top = 8.dp)
         ) {
             val connected = state.phoneConnected
-            val dotColor = if (connected) WatchColors.Green else WatchColors.Grey
+            val dotColor = if (connected) colors.green else colors.grey
             Row(
                 modifier = Modifier
-                    .background(Color(0xE60B1220), RoundedCornerShape(50))
+                    .background(colors.dotBg, RoundedCornerShape(50))
                     .border(1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(50))
                     .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -251,34 +338,60 @@ fun WatchScreen(
             when (val live = state.state) {
                 null -> Unit
                 else -> when {
-                    live.arrived -> GlassCard {
-                        Text("Arrived", color = WatchColors.Green, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    live.arrived -> GlassCard(colors) {
+                        Text("Arrived", color = colors.green, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         Text(
                             "You reached ${live.destinationName ?: "your destination"}",
-                            color = WatchColors.Soft,
+                            color = colors.soft,
                             fontSize = 10.5.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    live.navActive -> NextTurnCard(live = live, routeMissing = state.route == null)
+                    live.navActive -> NextTurnCard(live = live, routeMissing = state.route == null, colors = colors)
                 }
             }
         }
 
-        // Big map buttons at the top right. 50 dp targets are easy to hit on a 1.91 inch screen.
+        // Compact transparent map buttons. + and - are horizontal; long press the location
+        // button to hide or show them so the map stays clear.
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 8.dp, end = 10.dp),
+            horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            MapButton(symbol = "+", description = "Zoom in", onClick = onZoomIn)
-            MapButton(symbol = "−", description = "Zoom out", onClick = onZoomOut)
-            MapButton(symbol = "◎", description = "Re-center on my location", onClick = onRecenter)
+            if (showZoomButtons) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MapButton(symbol = "+", description = "Zoom in", colors = colors, compact = true, onClick = onZoomIn)
+                    MapButton(symbol = "−", description = "Zoom out", colors = colors, compact = true, onClick = onZoomOut)
+                }
+            }
+            MapButton(
+                symbol = "◎",
+                description = "Re-center on my location",
+                colors = colors,
+                compact = false,
+                onClick = onRecenter,
+                onLongClick = { showZoomButtons = !showZoomButtons }
+            )
         }
 
-        // Bottom: distance, time left, destination and attribution.
+        // Tiny round speedometer on the right side, shown while the phone sends speed.
+        state.state?.let { live ->
+            live.speedMps?.let { speed ->
+                MiniSpeedometer(
+                    speedMps = speed,
+                    colors = colors,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                )
+            }
+        }
+
+        // Bottom: distance, time left, ETA, destination and attribution.
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -287,101 +400,156 @@ fun WatchScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             when (val live = state.state) {
-                null -> HintPill(if (state.phoneConnected) "Waiting for the phone app..." else "Open Watch Maps on your phone")
+                null -> HintPill(if (state.phoneConnected) "Waiting for the phone app..." else "Open Watch Maps on your phone", colors)
                 else -> when {
-                    live.arrived -> GlassCard {
-                        Text("Trip complete", color = WatchColors.Green, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    live.arrived -> GlassCard(colors) {
+                        Text("Trip complete", color = colors.green, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         Text(
                             live.destinationName ?: "Destination",
-                            color = WatchColors.Soft,
+                            color = colors.soft,
                             fontSize = 9.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    live.navActive -> GlassCard {
+                    live.navActive -> GlassCard(colors) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = formatDuration(live.etaSeconds ?: 0.0),
-                                color = WatchColors.Green,
+                                color = colors.green,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                             Text(
                                 text = "  ·  ${formatDistance(live.distanceRemainingMeters ?: 0.0)}",
-                                color = WatchColors.Text,
+                                color = colors.text,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                         }
+                        val eta = clockTime(live.etaSeconds)
+                        val sub = buildString {
+                            if (eta.isNotEmpty()) append("ETA $eta · ")
+                            append(modeLabel(live.profile))
+                            append(" · ")
+                            append(live.destinationName ?: "Destination")
+                        }
                         Text(
-                            text = "${modeLabel(live.profile)} · ${live.destinationName ?: "Destination"}",
-                            color = WatchColors.Muted,
-                            fontSize = 9.5.sp,
+                            text = sub,
+                            color = colors.muted,
+                            fontSize = 8.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     state.route != null -> {
                         val route = state.route
-                        GlassCard {
+                        GlassCard(colors) {
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
                                     text = formatDuration(route.durationSeconds),
-                                    color = WatchColors.Text,
+                                    color = colors.text,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
                                 Text(
                                     text = "  ·  ${formatDistance(route.distanceMeters)}",
-                                    color = WatchColors.Soft,
+                                    color = colors.soft,
                                     fontSize = 12.sp,
                                     maxLines = 1
                                 )
                             }
                             Text(
                                 text = "${modeLabel(route.profile)} · ${live.destinationName ?: route.destinationName}",
-                                color = WatchColors.Muted,
+                                color = colors.muted,
                                 fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val eta = clockTime(route.durationSeconds)
                             Text(
-                                text = "Route ready · Start on phone",
-                                color = WatchColors.Accent,
+                                text = if (eta.isNotEmpty()) "ETA $eta · Start on phone" else "Route ready · Start on phone",
+                                color = colors.accent,
                                 fontSize = 8.5.sp,
                                 maxLines = 1
                             )
                         }
                     }
-                    else -> HintPill(if (state.phoneConnected) "Search a place on your phone" else "Open Watch Maps on your phone")
+                    else -> HintPill(if (state.phoneConnected) "Search a place on your phone" else "Open Watch Maps on your phone", colors)
                 }
             }
             Spacer(Modifier.height(3.dp))
             Text(
                 text = "© OpenStreetMap contributors",
-                color = WatchColors.Soft,
+                color = colors.soft,
                 fontSize = 8.sp,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .background(Color(0xCC0B1220), RoundedCornerShape(50))
+                    .background(colors.attributionBg, RoundedCornerShape(50))
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
     }
 }
 
+/** Very small round speed dial in km/h. It takes only 46 dp of space. */
 @Composable
-private fun NextTurnCard(live: LiveState, routeMissing: Boolean) {
+private fun MiniSpeedometer(speedMps: Float, colors: WatchPalette, modifier: Modifier = Modifier) {
+    val kmh = (speedMps * 3.6f).coerceIn(0f, 160f)
+    val fraction = (kmh / 120f).coerceIn(0f, 1f)
+    Box(modifier = modifier.size(46.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 3.5.dp.toPx()
+            val inset = stroke / 2f + 1.dp.toPx()
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            drawArc(
+                color = colors.muted.copy(alpha = 0.35f),
+                startAngle = 135f,
+                sweepAngle = 270f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = if (kmh > 80f) colors.amber else colors.green,
+                startAngle = 135f,
+                sweepAngle = 270f * fraction,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = kmh.roundToInt().toString(),
+                color = colors.text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                text = "km/h",
+                color = colors.muted,
+                fontSize = 6.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun NextTurnCard(live: LiveState, routeMissing: Boolean, colors: WatchPalette) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(WatchColors.GreenCard, RoundedCornerShape(14.dp))
-            .border(1.dp, WatchColors.Green.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .background(colors.greenCard, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.green.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
             .padding(horizontal = 9.dp, vertical = 7.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -425,55 +593,74 @@ private fun NextTurnCard(live: LiveState, routeMissing: Boolean) {
             )
         }
         live.message?.let { note ->
-            Text(note, color = WatchColors.Amber, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(note, color = colors.amber, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (routeMissing) {
-            Text("Loading route...", color = WatchColors.Muted, fontSize = 8.5.sp, maxLines = 1)
+            Text("Loading route...", color = colors.muted, fontSize = 8.5.sp, maxLines = 1)
         }
     }
 }
 
 @Composable
-private fun GlassCard(content: @Composable ColumnScope.() -> Unit) {
+private fun GlassCard(colors: WatchPalette, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(WatchColors.Card, RoundedCornerShape(14.dp))
-            .border(1.dp, WatchColors.Accent.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            .background(colors.card, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         content = content
     )
 }
 
 @Composable
-private fun HintPill(text: String) {
+private fun HintPill(text: String, colors: WatchPalette) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(WatchColors.Card, RoundedCornerShape(14.dp))
-            .border(1.dp, WatchColors.Accent.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            .background(colors.card, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = WatchColors.Text, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2)
+        Text(text, color = colors.text, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MapButton(symbol: String, description: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(50.dp)
-            .clip(CircleShape)
-            .background(Color(0xE6111A2B))
-            .border(1.5.dp, WatchColors.Accent.copy(alpha = 0.55f), CircleShape)
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
+private fun MapButton(
+    symbol: String,
+    description: String,
+    colors: WatchPalette,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+) {
+    val buttonSize = if (compact) 38.dp else 42.dp
+    val modifier = Modifier
+        .size(buttonSize)
+        .clip(CircleShape)
+        .background(colors.buttonBg)
+        .border(1.dp, colors.buttonBorder, CircleShape)
+        .then(
+            if (onLongClick != null) {
+                Modifier.combinedClickable(
+                    role = Role.Button,
+                    onClickLabel = description,
+                    onLongClickLabel = "Hide or show zoom buttons",
+                    onLongClick = onLongClick,
+                    onClick = onClick
+                )
+            } else {
+                Modifier.clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
+            }
+        )
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Text(
             text = symbol,
-            color = WatchColors.Text,
-            fontSize = 23.sp,
+            color = colors.text,
+            fontSize = if (compact) 18.sp else 19.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             maxLines = 1

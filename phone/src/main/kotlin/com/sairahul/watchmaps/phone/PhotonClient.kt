@@ -88,6 +88,46 @@ class PhotonClient(
         loadDiskCache()
     }
 
+    /**
+     * Reads a pasted latitude/longitude pair, for places without a name.
+     * Accepts "17.3616, 78.4747", "17.3616 78.4747", "17.36N 78.47E", "geo:17.36,78.47"
+     * and coordinates inside a pasted Google Maps link (@lat,lon or ?q=lat,lon).
+     */
+    fun parseCoordinates(query: String): SearchResult? {
+        val text = query.trim()
+        if (text.isEmpty()) return null
+        val urlMatch = URL_COORD.find(text)
+        if (urlMatch != null) {
+            val lat = urlMatch.groupValues[1].toDoubleOrNull() ?: return null
+            val lon = urlMatch.groupValues[2].toDoubleOrNull() ?: return null
+            return coordinateResult(lat, lon)
+        }
+        val cleaned = text.removePrefix("geo:").trim()
+        val m = COORD_ONLY.matchEntire(cleaned) ?: return null
+        var lat = m.groupValues[1].toDoubleOrNull() ?: return null
+        var lon = m.groupValues[3].toDoubleOrNull() ?: return null
+        when (m.groupValues[2].uppercase(Locale.US)) {
+            "S" -> lat = -lat
+        }
+        when (m.groupValues[4].uppercase(Locale.US)) {
+            "W" -> lon = -lon
+        }
+        return coordinateResult(lat, lon)
+    }
+
+    private fun coordinateResult(lat: Double, lon: Double): SearchResult? {
+        val point = com.sairahul.watchmaps.shared.LatLon(lat, lon)
+        if (!point.isValid) return null
+        val label = String.format(Locale.US, "%.5f, %.5f", lat, lon)
+        return SearchResult(
+            id = "coord:" + String.format(Locale.US, "%.5f,%.5f", lat, lon),
+            name = label,
+            displayName = "Latitude, longitude",
+            lat = lat,
+            lon = lon
+        )
+    }
+
     /** Returns cached results without touching the network, or null when there is no usable entry. */
     @Synchronized
     fun cached(query: String, near: com.sairahul.watchmaps.shared.LatLon? = null): List<SearchResult>? {
@@ -110,6 +150,7 @@ class PhotonClient(
     ): Result<List<SearchResult>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext Result.success(emptyList())
+        parseCoordinates(trimmed)?.let { return@withContext Result.success(listOf(it)) }
         cached(trimmed, near)?.let { return@withContext Result.success(it) }
 
         mutex.withLock {
@@ -275,5 +316,11 @@ class PhotonClient(
         private const val MAX_MEMORY = 40
         private const val MAX_DISK = 24
         private const val PREF_KEY = "photon_search_cache_v1"
+
+        /** "lat, lon" or "lat lon" with optional N/S and E/W letters. */
+        private val COORD_ONLY = Regex("""^\s*([+-]?\d{1,2}(?:\.\d+)?)\s*°?\s*([NSns])?\s*(?:[,;]\s*|\s+)([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([EWew])?\s*$""")
+
+        /** Coordinates inside a pasted map link, e.g. ".../@17.3616,78.4747,17z" or "...?q=17.3616,78.4747". */
+        private val URL_COORD = Regex("""(?:@|[?&](?:q|query|destination|ll|center)=|!3d)(-?\d{1,2}\.\d+)[,!](-?\d{1,3}\.\d+)""")
     }
 }

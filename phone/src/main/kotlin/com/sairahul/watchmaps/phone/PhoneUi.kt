@@ -435,7 +435,7 @@ private fun ModeChip(mode: TravelMode, selected: Boolean, timeText: String?, onC
 
 private fun modeGlyph(mode: TravelMode): String = when (mode) {
     TravelMode.CAR -> "🚗"
-    TravelMode.BIKE -> "🚲"
+    TravelMode.BIKE -> "🏍"
     TravelMode.FOOT -> "🚶"
 }
 
@@ -790,7 +790,7 @@ private fun SearchSheet(
                 onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 singleLine = true,
-                placeholder = { Text("Search places or addresses") },
+                placeholder = { Text("Search places, address or lat,lon") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = c.muted) },
                 trailingIcon = clearIcon,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -831,7 +831,7 @@ private fun SearchSheet(
                     if (state.savedPlaces.isEmpty() && state.recentPlaces.isEmpty()) {
                         item(key = "empty-hint") {
                             Text(
-                                "Search for a place by name or address. Suggestions appear as you type and small spelling mistakes are matched. Results come from OpenStreetMap and are cached on this phone.",
+                                "Search for a place by name, address or pasted latitude,longitude (for example 17.3616, 78.4747). Suggestions appear as you type and small spelling mistakes are matched. Results come from OpenStreetMap and are cached on this phone.",
                                 color = c.muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)

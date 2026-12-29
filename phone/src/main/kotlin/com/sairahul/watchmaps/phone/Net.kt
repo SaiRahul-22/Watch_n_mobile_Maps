@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit
 /** Network endpoints and the single User-Agent used for every OpenStreetMap service. */
 object Net {
     const val USER_AGENT =
-        "WatchMaps/1.2.1 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
+        "WatchMaps/1.3.0 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
 
     /** Standard OpenStreetMap tiles. Free, no API key. Dark mode inverts these on the device. */
     const val TILE_LIGHT_URL = "https://tile.openstreetmap.org/%d/%d/%d.png"
@@ -24,6 +24,12 @@ object Net {
     const val OSRM_CAR_BASE = "https://routing.openstreetmap.de/routed-car/route/v1/driving"
     const val OSRM_BIKE_BASE = "https://routing.openstreetmap.de/routed-bike/route/v1/driving"
     const val OSRM_FOOT_BASE = "https://routing.openstreetmap.de/routed-foot/route/v1/driving"
+
+    /**
+     * FOSSGIS Valhalla server. Its "motorcycle" costing powers the Bike (motorbike) mode,
+     * because the OSRM bike profile is for bicycles.
+     */
+    const val VALHALLA_ROUTE = "https://valhalla1.openstreetmap.de/route"
 
     const val MAP_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright"
 

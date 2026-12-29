@@ -2,6 +2,7 @@ package com.sairahul.watchmaps.phone
 
 import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
@@ -32,6 +33,10 @@ class MainActivity : ComponentActivity() {
             !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.ACCESS_COARSE_LOCATION)
         viewModel.onLocationPermissionResult(granted, permanentlyDenied)
     }
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Bluetooth link starts on the next heartbeat when allowed. */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +82,17 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.setLocationPermission(hasLocationPermission())
         viewModel.onUiVisible()
+        askBluetoothPermissionOnce()
+    }
+
+    /** Asks once for Nearby devices on Android 12+, needed for the direct Bluetooth link to the watch. */
+    private fun askBluetoothPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("watchmaps_phone", MODE_PRIVATE)
+        if (prefs.getBoolean("asked_bluetooth", false)) return
+        prefs.edit().putBoolean("asked_bluetooth", true).apply()
+        bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
 
     override fun onStop() {

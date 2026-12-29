@@ -96,12 +96,12 @@ class RouteLogicTest {
         assertEquals(NavAction.ARRIVE, RerouteDecider.decide(true, 10.0, 500.0, now, now, true))
         // On route, or only a little off.
         assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 0.0, now, 0L, false))
-        assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 40.0, now, 0L, false))
+        assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 30.0, now, 0L, false))
         // Clearly off route and cooldown passed -> re-route.
-        assertEquals(NavAction.REROUTE, RerouteDecider.decide(true, 500.0, 40.1, now, 0L, false))
+        assertEquals(NavAction.REROUTE, RerouteDecider.decide(true, 500.0, 30.1, now, 0L, false))
         // Cooldown not passed.
-        assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 80.0, now, now - 14_999L, false))
-        assertEquals(NavAction.REROUTE, RerouteDecider.decide(true, 500.0, 80.0, now, now - 15_000L, false))
+        assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 80.0, now, now - 9_999L, false))
+        assertEquals(NavAction.REROUTE, RerouteDecider.decide(true, 500.0, 80.0, now, now - 10_000L, false))
         // A request is already running.
         assertEquals(NavAction.NONE, RerouteDecider.decide(true, 500.0, 80.0, now, 0L, true))
     }

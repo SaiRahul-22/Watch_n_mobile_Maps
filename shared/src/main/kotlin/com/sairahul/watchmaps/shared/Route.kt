@@ -232,8 +232,8 @@ enum class NavAction { NONE, REROUTE, ARRIVE }
  * Re-routing waits for a cooldown so a bad GPS fix cannot spam the routing server.
  */
 object RerouteDecider {
-    const val OFF_ROUTE_METERS = 40.0
-    const val REROUTE_COOLDOWN_MS = 15_000L
+    const val OFF_ROUTE_METERS = 30.0
+    const val REROUTE_COOLDOWN_MS = 10_000L
     const val ARRIVAL_METERS = 25.0
 
     fun decide(
