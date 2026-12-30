@@ -1,0 +1,1 @@
+MapsWear V1.6: fix map tiles, sunc map follow, turn by turn updates.
