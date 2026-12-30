@@ -88,18 +88,25 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/WatchMaps-Phone-1.3.0.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/WatchMaps-Watch-1.3.0.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.0
+          tag_name: v1.4.0
           target_commitish: main
-          name: Watch Maps 1.3.0
+          name: MapsWear V1
           body: |
-            Watch Maps 1.3.0 adds direct Bluetooth linking, a watch that stays awake during a route, and many driving-focused fixes.
+            MapsWear V1 adds seven game map styles, busier map controls and a new two-map logo.
+
+            - Seven game map styles: Los Santos (default, red car), Night City, Old West, Pixel World, Green Terminal, Exclusion Zone and Machine Atlas. Pick a style on the phone; the watch follows it.
+            - Each style has its own route colour and car cursor colour on the phone and watch.
+            - The map on the phone rotates freely through 360 degrees with two fingers, also with a destination set.
+            - A location button is shown in normal view, destination mode and navigation.
+            - The watch zoom buttons are in one horizontal row above the map; tap the location button to recenter, long press to hide or show the zoom buttons.
+            - The app is renamed to MapsWear V1 with a new two-map icon.
 
             - Bluetooth link: the watch now connects to the phone over direct Bluetooth (paired phone app) as well as the Wear OS data layer and the same-Wi-Fi link. No hotspot is needed.
             - Phone sleeps, watch stays on: when you set a destination the phone keeps GPS, re-routing and the watch link alive with a foreground service while its screen sleeps. The watch screen stays on until arrival or cancel.
@@ -110,12 +117,12 @@ jobs:
             - Bike mode is now a motorbike (not bicycle), routed with the Valhalla motorcycle profile.
             - Faster, more accurate off-route recovery while navigating.
 
-            - `WatchMaps-Phone-1.3.0.apk`: install on the Android phone (Android 8.0 or newer).
-            - `WatchMaps-Watch-1.3.0.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
+            - `MapsWear-Phone-V1.apk`: install on the Android phone (Android 8.0 or newer).
+            - `MapsWear-Watch-V1.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
 
             Both APKs are signed with the same key in `keystore/`, so they install as updates over 1.2.1.
             Map tiles © OpenStreetMap contributors. Search by Photon. Routes by FOSSGIS OSRM and Valhalla.
           files: |
-            release/WatchMaps-Phone-1.3.0.apk
-            release/WatchMaps-Watch-1.3.0.apk
+            release/MapsWear-Phone-V1.apk
+            release/MapsWear-Watch-V1.apk
           fail_on_unmatched_files: true
