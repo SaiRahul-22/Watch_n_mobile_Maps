@@ -1,10 +1,6 @@
 name: Build and release APKs
 
 on:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -66,7 +62,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Update source for MapsWear V1.6"
+              git commit -m "Update source for MapsWear V1.7"
               git push origin HEAD:main
             fi
           fi
@@ -74,14 +70,15 @@ jobs:
       - name: Apply source patch
         shell: bash
         run: |
-          if [ -f v16.patch ]; then
-            git apply v16.patch
-            rm -f v16.patch
+          if ls v17.patch.part.* >/dev/null 2>&1; then
+            cat v17.patch.part.* | base64 -d | gunzip > /tmp/v17.patch
+            git apply /tmp/v17.patch
+            rm -f v17.patch.part.* /tmp/v17.patch
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Update source for MapsWear V1.6"
+              git commit -m "Update source for MapsWear V1.7"
               git push origin HEAD:main
             fi
           fi
@@ -96,33 +93,33 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.6.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.6.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.7.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.7.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.6.0
+          tag_name: v1.7.0
           target_commitish: main
-          name: MapsWear V1.6
+          name: MapsWear V1.7
           body: |
-            MapsWear V1.6 fixes the broken map on the phone and watch and makes the ride view better.
+            MapsWear V1.7 brings the Los Santos look, cleaner controls, lower battery use and smoother watch navigation.
 
-            - Fixed map tiles: CARTO dark tiles now need an API key, so they showed "API KEY REQUIRED". All styles use free OpenStreetMap tiles again. Los Santos dark mode makes OSM tiles dark on the device with a colour matrix; light mode shows plain OSM.
-            - Fixed the phone map pan limit box (east/west were swapped), which broke map scrolling and tile loading on part of the screen.
-            - Phone and watch keep the map on the car while a route is set and while driving. The next turn, distance and time update at each new position fix.
-            - Navigation stays north-up with the car below the center, so the next turns stay visible above the car.
-            - Phone preview follow no longer resets the zoom on every position fix.
-            - Watch preview trip card shows live remaining time and distance.
-            - Removed the old CARTO tile cache source to stop stale watermarked tiles.
+            - Phone default map: Los Santos now uses the Waypoint Los Santos vector style with MapLibre and free OpenFreeMap vector tiles (OpenStreetMap data). It shows real roads, blocks and buildings in the Los Santos dark and light colours. Other map styles stay on OpenStreetMap raster tiles. If the phone is offline, the map falls back to cached raster tiles.
+            - Map credit label removed from the phone map and the watch map, as requested. Map data credit now sits in the search sheet footer on the phone.
+            - Battery fix: the phone background navigation service now starts only when live navigation starts, not when a destination is previewed. It stops on arrival, cancel, or when the app is swiped away. The high-performance Wi-Fi lock is removed and the wake lock has a 45 minute limit. The watch keeps the screen on only during live navigation.
+            - Watch buttons: the speed dial stays in the left corner and the location button stays in the right corner when the + and - buttons are hidden by a long press.
+            - Watch swipe fix: touches on the map are consumed so Wear OS no longer closes the app on a swipe in the middle of the screen. Only a swipe that starts at the far left edge exits the app.
+            - Watch navigation: the map zooms in close with the car below the centre and the route ahead visible. The camera and car heading now move smoothly as new positions arrive, and the next turn, distance and time update on every fix.
+            - Watch map colours now use a neutral charcoal dark tone closer to the Los Santos ground.
 
-            - `MapsWear-Phone-V1.6.apk`: Android phone (Android 8.0+).
-            - `MapsWear-Watch-V1.6.apk`: Oppo Watch 46mm with Wear Installer 2.
+            - `MapsWear-Phone-V1.7.apk`: Android phone (Android 8.0+).
+            - `MapsWear-Watch-V1.7.apk`: Oppo Watch 46mm with Wear Installer 2.
 
-            Both APKs use the same signing key, so they install as updates over 1.5.0.
-            Map tiles © OpenStreetMap contributors. Search by Photon. Routes by FOSSGIS OSRM and Valhalla.
+            Both APKs use the same signing key, so they install as updates over 1.6.0.
+            Map data © OpenStreetMap contributors and OpenFreeMap. Los Santos style derived from Waypoint (GPL-3.0). Search by Photon. Routes by FOSSGIS OSRM and Valhalla.
           files: |
-            release/MapsWear-Phone-V1.6.apk
-            release/MapsWear-Watch-V1.6.apk
+            release/MapsWear-Phone-V1.7.apk
+            release/MapsWear-Watch-V1.7.apk
           fail_on_unmatched_files: true
