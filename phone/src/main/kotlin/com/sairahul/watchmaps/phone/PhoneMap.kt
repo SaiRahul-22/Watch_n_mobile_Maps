@@ -1,8 +1,12 @@
 package com.sairahul.watchmaps.phone
 
+import android.content.Context
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.os.SystemClock
+import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.sairahul.watchmaps.shared.LatLon
+import com.sairahul.watchmaps.shared.MapStyle
+import com.sairahul.watchmaps.shared.MapStyles
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
@@ -29,6 +35,8 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.atan2
+import kotlin.math.roundToInt
 
 /** OpenStreetMap standard raster basemap with an explicit z/x/y URL template (no API key). */
 private class OsmTileSource(name: String, private val urlTemplate: String) : OnlineTileSourceBase(
@@ -49,12 +57,66 @@ private class OsmTileSource(name: String, private val urlTemplate: String) : Onl
     )
 }
 
-/** One tile source for both themes. Dark mode inverts the tiles on the device with a color filter. */
 private val osmSource = OsmTileSource("OSM-Standard", Net.TILE_LIGHT_URL)
 
 /**
- * osmdroid map for the phone. Pan and pinch work with touch. The camera follows the user
- * only when [PhoneUiState.followUser] is true; the view model sends one-shot focus requests.
+ * osmdroid MapView that also supports free 360-degree two-finger rotation in every mode.
+ * One finger pans, two fingers pinch-zoom (osmdroid) and rotate (this class).
+ */
+class RotatingMapView(context: Context) : MapView(context) {
+    private var lastAngle: Float? = null
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> lastAngle = null
+            MotionEvent.ACTION_POINTER_DOWN -> if (ev.pointerCount >= 2) {
+                lastAngle = angleOf(ev)
+            }
+            MotionEvent.ACTION_MOVE -> if (ev.pointerCount >= 2) {
+                val angle = angleOf(ev)
+                val last = lastAngle
+                if (last != null) {
+                    var delta = angle - last
+                    while (delta > 180f) delta -= 360f
+                    while (delta < -180f) delta += 360f
+                    if (kotlin.math.abs(delta) > 0.05f) {
+                        mapOrientation = (mapOrientation - delta + 360f) % 360f
+                    }
+                }
+                lastAngle = angle
+            } else {
+                lastAngle = null
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun angleOf(ev: MotionEvent): Float {
+        val dx = ev.getX(1) - ev.getX(0)
+        val dy = ev.getY(1) - ev.getY(0)
+        return Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    }
+}
+
+private fun tileFilter(style: MapStyle, dark: Boolean): ColorMatrixColorFilter? {
+    // The default style follows the light/dark theme. The other game styles have their own look.
+    if (style.id == MapStyles.DEFAULT.id) {
+        return if (dark) {
+            ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f
+            )))
+        } else null
+    }
+    return ColorMatrixColorFilter(ColorMatrix(style.matrix))
+}
+
+/**
+ * osmdroid map for the phone. Pan and pinch work with touch. Two fingers also rotate the map
+ * through a full 360 degrees, also while a destination is selected.
  */
 @Composable
 fun PhoneMap(
@@ -69,13 +131,14 @@ fun PhoneMap(
     val suppressUntil = remember { AtomicLong(0L) }
     val userIcon = remember { ContextCompat.getDrawable(context, R.drawable.ic_user_marker) }
     val destinationIcon = remember { ContextCompat.getDrawable(context, R.drawable.ic_dest_marker) }
+    val carIcon = remember { ContextCompat.getDrawable(context, R.drawable.ic_nav_car) }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            MapView(ctx).apply {
+            RotatingMapView(ctx).apply {
                 setTileSource(osmSource)
-                mapOverlay.setColorFilter(if (state.darkMode) org.osmdroid.views.overlay.TilesOverlay.INVERT_COLORS else null)
+                mapOverlay.setColorFilter(tileFilter(MapStyles.byId(state.mapStyleId), state.darkMode))
                 setTilesScaledToDpi(true)
                 setMultiTouchControls(true)
                 setBuiltInZoomControls(false)
@@ -108,18 +171,18 @@ fun PhoneMap(
         },
         update = { map ->
             map.setUseDataConnection(state.networkAvailable)
+            val style = MapStyles.byId(state.mapStyleId)
 
             if (map.tileProvider.tileSource.name() != osmSource.name()) {
                 map.setTileSource(osmSource)
             }
-            map.mapOverlay.setColorFilter(
-                if (state.darkMode) org.osmdroid.views.overlay.TilesOverlay.INVERT_COLORS else null
-            )
+            map.mapOverlay.setColorFilter(tileFilter(style, state.darkMode))
 
             // Rebuild only the overlays we own. The tile overlay stays untouched.
             map.overlays.removeAll { it is Polyline || it is Marker }
             val route = state.route
-            if (route != null && state.status != NavStatus.IDLE) {
+            val routeVisible = route != null && state.status != NavStatus.IDLE
+            if (route != null && routeVisible) {
                 // Wide dark casing under a bright line, like a navigation map.
                 val casing = Polyline(map).apply {
                     setPoints(route.points.map { GeoPoint(it.lat, it.lon) })
@@ -129,15 +192,10 @@ fun PhoneMap(
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                     setGeodesic(true)
                 }
-                val lineColor = when (TravelMode.fromProfile(route.profile)) {
-                    TravelMode.CAR -> "#4FC3F7"
-                    TravelMode.BIKE -> "#34D399"
-                    TravelMode.FOOT -> "#FFB300"
-                }
                 val line = Polyline(map).apply {
                     setPoints(route.points.map { GeoPoint(it.lat, it.lon) })
-                    outlinePaint.strokeWidth = 9f * density
-                    outlinePaint.color = Color.parseColor(lineColor)
+                    outlinePaint.strokeWidth = 10f * density
+                    outlinePaint.color = Color.parseColor(style.routeColor)
                     outlinePaint.strokeCap = Paint.Cap.ROUND
                     outlinePaint.strokeJoin = Paint.Join.ROUND
                     setGeodesic(true)
@@ -157,10 +215,18 @@ fun PhoneMap(
                 map.overlays.add(marker)
             }
             state.userLocation?.let { point ->
+                // Car cursor in the map style colour while a destination is set; blue dot otherwise.
+                val showCar = state.hasRoutePanel
                 val marker = Marker(map).apply {
                     position = GeoPoint(point.lat, point.lon)
-                    icon = userIcon
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    if (showCar) {
+                        icon = carIcon?.constantState?.newDrawable()?.mutate()
+                        icon?.setTint(Color.parseColor(style.navColor))
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    } else {
+                        icon = userIcon
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    }
                     setOnMarkerClickListener { _, _ -> true }
                     title = ""
                 }
@@ -174,6 +240,9 @@ fun PhoneMap(
     val map = mapView
     LaunchedEffect(focus?.id, map) {
         if (focus == null || map == null) return@LaunchedEffect
+        if (focus.resetNorth) {
+            map.mapOrientation = 0f
+        }
         val target = GeoPoint(focus.point.lat, focus.point.lon)
         val fit = focus.fitRoute
         if (fit != null && fit.points.size >= 2) {
@@ -209,8 +278,6 @@ fun configureOsmdroid(context: android.content.Context) {
     config.userAgentValue = Net.USER_AGENT
     config.osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
     config.osmdroidTileCache = java.io.File(config.osmdroidBasePath, "tiles")
-    // Faster zoom and pan: more parallel tile downloads, more tiles kept in memory,
-    // and a bounded disk cache so the map does not fill the phone storage.
     config.tileDownloadThreads = 4.toShort()
     config.tileFileSystemThreads = 4.toShort()
     config.cacheMapTileCount = 48.toShort()

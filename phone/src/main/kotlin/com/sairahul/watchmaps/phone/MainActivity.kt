@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
                     onToggleSaved = viewModel::toggleSaved,
                     onMyLocation = viewModel::myLocation,
                     onToggleDarkMode = viewModel::toggleDarkMode,
+                    onSelectMapStyle = viewModel::setMapStyle,
                     onSelectMode = viewModel::setMode,
                     onUserPanned = viewModel::onUserMapPanned,
                     onUserZoomed = viewModel::onUserMapZoomed,

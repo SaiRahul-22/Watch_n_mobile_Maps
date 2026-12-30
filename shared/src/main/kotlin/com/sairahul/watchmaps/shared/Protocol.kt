@@ -86,6 +86,8 @@ data class LiveState(
     val profile: String? = null,
     /** Phone theme: true = dark map, false = light map. The watch follows it. */
     val darkMode: Boolean = true,
+    /** Selected map style id (see MapStyles). The watch shows the same style. */
+    val mapStyle: String = MapStyles.DEFAULT.id,
     /** Version of the route that belongs to this state. 0 means no route is shown. */
     val routeVersion: Int = 0,
     val offRoute: Boolean = false,
@@ -142,6 +144,7 @@ object StateCodec {
             thenTurnModifier = json.nullableString("thenTurnModifier"),
             profile = json.nullableString("profile"),
             darkMode = json.optBoolean("darkMode", true),
+            mapStyle = json.optString("mapStyle", MapStyles.DEFAULT.id),
             routeVersion = json.optInt("routeVersion", 0),
             offRoute = json.optBoolean("offRoute", false),
             message = json.nullableString("message"),
@@ -181,6 +184,7 @@ object StateCodec {
         if (s.thenTurnModifier != null) put("thenTurnModifier", s.thenTurnModifier)
         if (s.profile != null) put("profile", s.profile)
         put("darkMode", s.darkMode)
+        put("mapStyle", s.mapStyle)
         put("routeVersion", s.routeVersion)
         put("offRoute", s.offRoute)
         put("message", s.message ?: JSONObject.NULL)

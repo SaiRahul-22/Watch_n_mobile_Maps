@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit
 /** Network endpoints and the single User-Agent used for every OpenStreetMap service. */
 object Net {
     const val USER_AGENT =
-        "WatchMaps/1.3.0 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
+        "MapsWear/1.4.0 (https://github.com/SaiRahul-22/Watch_n_mobile_Maps; contact via GitHub issues)"
 
     /** Standard OpenStreetMap tiles. Free, no API key. Dark mode inverts these on the device. */
     const val TILE_LIGHT_URL = "https://tile.openstreetmap.org/%d/%d/%d.png"

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
 import com.sairahul.watchmaps.shared.LiveState
+import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.TileKey
 import com.sairahul.watchmaps.shared.TileMath
@@ -181,6 +183,7 @@ fun WatchScreen(
 
     val dark = state.state?.darkMode ?: true
     val colors = if (dark) DarkWatch else LightWatch
+    val mapStyle = MapStyles.byId(state.state?.mapStyle)
 
     val visible = remember(state.center, state.zoom, widthPx, heightPx) {
         if (widthPx <= 0 || heightPx <= 0) {
@@ -194,24 +197,29 @@ fun WatchScreen(
         if (visibleKeys.isNotEmpty()) onVisibleTiles(visibleKeys)
     }
 
-    val tilePaint = remember(dark) {
+    val tilePaint = remember(dark, mapStyle.id) {
         Paint().apply {
             isAntiAlias = true
             isFilterBitmap = true
-            // OSM tiles are light. Invert them on the watch only in dark mode.
-            colorFilter = if (dark) {
-                ColorMatrixColorFilter(
-                    ColorMatrix(
-                        floatArrayOf(
-                            -1f, 0f, 0f, 0f, 255f,
-                            0f, -1f, 0f, 0f, 255f,
-                            0f, 0f, -1f, 0f, 255f,
-                            0f, 0f, 0f, 1f, 0f
+            // The default style follows the light/dark theme. The other game styles have
+            // their own colour matrix. The phone sends the selected style in LiveState.
+            colorFilter = if (mapStyle.id == MapStyles.DEFAULT.id) {
+                if (dark) {
+                    ColorMatrixColorFilter(
+                        ColorMatrix(
+                            floatArrayOf(
+                                -1f, 0f, 0f, 0f, 255f,
+                                0f, -1f, 0f, 0f, 255f,
+                                0f, 0f, -1f, 0f, 255f,
+                                0f, 0f, 0f, 1f, 0f
+                            )
                         )
                     )
-                )
+                } else {
+                    null
+                }
             } else {
-                null
+                ColorMatrixColorFilter(ColorMatrix(mapStyle.matrix))
             }
         }
     }
@@ -266,7 +274,7 @@ fun WatchScreen(
                     val (x, y) = TileMath.latLonToScreen(point, state.center, state.zoom, size.width, size.height)
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                val lineColor = routeColor(route.profile)
+                val lineColor = Color(android.graphics.Color.parseColor(mapStyle.routeColor))
                 drawPath(
                     path = path,
                     color = colors.casing,
@@ -286,25 +294,64 @@ fun WatchScreen(
                 drawCircle(Color.White, radius = 1.6.dp.toPx(), center = center)
             }
 
-            // 4. User marker on top.
+            // 4. User marker on top. A car in the map style colour while a destination is set.
             state.state?.position?.let { position ->
                 val (ux, uy) = TileMath.latLonToScreen(position, state.center, state.zoom, size.width, size.height)
                 val userCenter = Offset(ux, uy)
-                drawCircle(colors.accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
-                val bearing = state.state.bearingDegrees
-                if (bearing != null) {
+                val carColor = Color(android.graphics.Color.parseColor(mapStyle.navColor))
+                if (route != null) {
+                    val bearing = state.state.bearingDegrees ?: 0f
                     rotate(degrees = bearing, pivot = userCenter) {
-                        val arrow = Path().apply {
-                            moveTo(ux, uy - 22.dp.toPx())
-                            lineTo(ux - 6.dp.toPx(), uy - 10.dp.toPx())
-                            lineTo(ux + 6.dp.toPx(), uy - 10.dp.toPx())
-                            close()
+                        drawCircle(Color.Black.copy(alpha = 0.25f), radius = 15.dp.toPx(), center = Offset(ux, uy + 1.dp.toPx()))
+                        // Wheels
+                        for (wx in listOf(-9f, 6f)) {
+                            for (wy in listOf(-10f, 6f)) {
+                                drawRoundRect(
+                                    color = Color(0xFF1A1A1A),
+                                    topLeft = Offset(ux + wx.dp.toPx(), uy + wy.dp.toPx()),
+                                    size = Size(3.dp.toPx(), 8.dp.toPx()),
+                                    cornerRadius = CornerRadius(1.dp.toPx())
+                                )
+                            }
                         }
-                        drawPath(arrow, colors.accent)
+                        // Body
+                        drawRoundRect(
+                            color = carColor,
+                            topLeft = Offset(ux - 7.dp.toPx(), uy - 15.dp.toPx()),
+                            size = Size(14.dp.toPx(), 30.dp.toPx()),
+                            cornerRadius = CornerRadius(5.dp.toPx())
+                        )
+                        // Windscreen and roof
+                        drawRoundRect(
+                            color = Color(0xFF263238),
+                            topLeft = Offset(ux - 5.dp.toPx(), uy - 9.dp.toPx()),
+                            size = Size(10.dp.toPx(), 5.dp.toPx()),
+                            cornerRadius = CornerRadius(1.5.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF263238),
+                            topLeft = Offset(ux - 5.dp.toPx(), uy + 1.dp.toPx()),
+                            size = Size(10.dp.toPx(), 7.dp.toPx()),
+                            cornerRadius = CornerRadius(1.5.dp.toPx())
+                        )
                     }
+                } else {
+                    drawCircle(colors.accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
+                    val bearing = state.state.bearingDegrees
+                    if (bearing != null) {
+                        rotate(degrees = bearing, pivot = userCenter) {
+                            val arrow = Path().apply {
+                                moveTo(ux, uy - 22.dp.toPx())
+                                lineTo(ux - 6.dp.toPx(), uy - 10.dp.toPx())
+                                lineTo(ux + 6.dp.toPx(), uy - 10.dp.toPx())
+                                close()
+                            }
+                            drawPath(arrow, colors.accent)
+                        }
+                    }
+                    drawCircle(Color.White, radius = 8.5.dp.toPx(), center = userCenter)
+                    drawCircle(Color(0xFF2196F3), radius = 5.5.dp.toPx(), center = userCenter)
                 }
-                drawCircle(Color.White, radius = 8.5.dp.toPx(), center = userCenter)
-                drawCircle(Color(0xFF2196F3), radius = 5.5.dp.toPx(), center = userCenter)
             }
         }
 

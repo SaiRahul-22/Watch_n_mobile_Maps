@@ -3,6 +3,8 @@ package com.sairahul.watchmaps.phone
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sairahul.watchmaps.shared.LatLon
+import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.formatDistance
 import com.sairahul.watchmaps.shared.formatDuration
 import kotlinx.coroutines.delay
@@ -176,6 +179,7 @@ fun PhoneRoot(
     onToggleSaved: (SearchResult) -> Unit,
     onMyLocation: () -> Unit,
     onToggleDarkMode: () -> Unit,
+    onSelectMapStyle: (String) -> Unit,
     onSelectMode: (TravelMode) -> Unit,
     onUserPanned: (LatLon, Double) -> Unit,
     onUserZoomed: (LatLon, Double) -> Unit,
@@ -232,29 +236,34 @@ fun PhoneRoot(
                 Spacer(Modifier.height(6.dp))
                 Banner(it, c.accent)
             }
+            if (!state.isNavigating) {
+                Spacer(Modifier.height(7.dp))
+                MapStyleSelector(selectedId = state.mapStyleId, onSelect = onSelectMapStyle)
+            }
         }
 
         // Right side: dark mode and current location, like map app floating buttons.
-        if (!state.isNavigating) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp, bottom = 90.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        // The location button is shown in normal view, destination mode and navigation.
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp, bottom = 90.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!state.isNavigating) {
                 RoundMapButton(
                     symbol = if (state.darkMode) "☀" else "☾",
                     description = if (state.darkMode) "Switch to light mode" else "Switch to dark mode",
                     accent = false,
                     onClick = onToggleDarkMode
                 )
-                RoundMapButton(
-                    symbol = "◎",
-                    description = "Go to my location",
-                    accent = true,
-                    onClick = onMyLocation
-                )
             }
+            RoundMapButton(
+                symbol = "◎",
+                description = "Go to my location",
+                accent = true,
+                onClick = onMyLocation
+            )
         }
 
         // Bottom: route preview, turn-by-turn summary, or arrived card.
@@ -371,6 +380,41 @@ private fun Banner(text: String, color: Color) {
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(text, color = color, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun MapStyleSelector(selectedId: String, onSelect: (String) -> Unit) {
+    val c = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MapStyles.ALL.forEach { style ->
+            val selected = style.id == selectedId
+            val swatch = Color(android.graphics.Color.parseColor(style.navColor))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) c.accent.copy(alpha = 0.22f) else c.surface)
+                    .border(1.dp, if (selected) c.accent else c.border, RoundedCornerShape(50))
+                    .clickable(onClickLabel = "Map style ${style.name}") { onSelect(style.id) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(swatch))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = style.name,
+                    color = if (selected) c.text else c.muted,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

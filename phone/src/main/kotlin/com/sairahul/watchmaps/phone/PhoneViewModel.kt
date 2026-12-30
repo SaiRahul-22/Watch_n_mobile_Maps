@@ -5,6 +5,7 @@ import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sairahul.watchmaps.shared.LatLon
+import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.LiveState
 import com.sairahul.watchmaps.shared.NavAction
 import com.sairahul.watchmaps.shared.RerouteDecider
@@ -34,7 +35,9 @@ data class FocusRequest(
     val zoom: Double = 16.0,
     val fitRoute: RouteData? = null,
     /** False for per-fix following: move the center but keep the zoom the user chose. */
-    val applyZoom: Boolean = true
+    val applyZoom: Boolean = true,
+    /** Reset the map to north-up (used when the user taps the location button). */
+    val resetNorth: Boolean = false
 )
 
 data class PhoneUiState(
@@ -42,6 +45,8 @@ data class PhoneUiState(
     val showPermissionDialog: Boolean = false,
     val permissionPermanentlyDenied: Boolean = false,
     val darkMode: Boolean = true,
+    /** Selected map style id (see MapStyles). Synced to the watch. */
+    val mapStyleId: String = MapStyles.DEFAULT.id,
     val userLocation: LatLon? = null,
     val userBearing: Float? = null,
     val speedMps: Float? = null,
@@ -106,6 +111,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private val _ui = MutableStateFlow(
         PhoneUiState(
             darkMode = prefs.getBoolean(KEY_DARK_MODE, true),
+            mapStyleId = prefs.getString(KEY_MAP_STYLE, MapStyles.DEFAULT.id) ?: MapStyles.DEFAULT.id,
             recentPlaces = SearchResult.listFromJson(prefs.getString(KEY_RECENT, null)),
             savedPlaces = SearchResult.listFromJson(prefs.getString(KEY_SAVED, null))
         )
@@ -277,6 +283,15 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         sendStateAsync()
     }
 
+    fun setMapStyle(id: String) {
+        val style = MapStyles.byId(id)
+        if (_ui.value.mapStyleId == style.id) return
+        prefs.edit().putString(KEY_MAP_STYLE, style.id).apply()
+        _ui.update { it.copy(mapStyleId = style.id) }
+        // Send the new map style to the watch at once.
+        sendStateAsync()
+    }
+
     // ---------------------------------------------------------------- location
 
     private fun onPhoneFix(location: Location) {
@@ -343,7 +358,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         _ui.update { it.copy(followUser = true) }
         val point = state.userLocation
         if (point != null) {
-            emitFocus(point, if (state.status == NavStatus.PREVIEW) state.mapZoom.coerceIn(14.0, 18.0) else 16.0)
+            emitFocus(point, if (state.status == NavStatus.PREVIEW) state.mapZoom.coerceIn(14.0, 18.0) else 16.0, resetNorth = true)
         } else {
             if (visible) {
                 if (tracker.isRunning) tracker.restart() else tracker.start()
@@ -961,6 +976,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     offRoute = s.offRoute,
                     profile = route?.profile ?: s.mode.profile,
                     darkMode = s.darkMode,
+                    mapStyle = s.mapStyleId,
                     message = when {
                         s.rerouting -> "Re-routing..."
                         s.offRoute -> "Off route. Finding a new way..."
@@ -984,7 +1000,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     nextTurnDistanceMeters = 0.0,
                     nextTurnType = "arrive",
                     profile = route?.profile ?: s.mode.profile,
-                    darkMode = s.darkMode
+                    darkMode = s.darkMode,
+                    mapStyle = s.mapStyleId
                 )
             }
         }
@@ -1106,9 +1123,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     // ---------------------------------------------------------------- helpers
 
-    private fun emitFocus(point: LatLon, zoom: Double, fitRoute: RouteData? = null, applyZoom: Boolean = true) {
+    private fun emitFocus(point: LatLon, zoom: Double, fitRoute: RouteData? = null, applyZoom: Boolean = true, resetNorth: Boolean = false) {
         focusCounter += 1
-        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, fitRoute, applyZoom)) }
+        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, fitRoute, applyZoom, resetNorth)) }
     }
 
     fun clearMessage() {
@@ -1128,5 +1145,6 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         private const val KEY_ROUTE_VERSION = "route_version_counter"
         private const val KEY_ASKED_LOCATION = "asked_location"
         private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_MAP_STYLE = "map_style"
     }
 }
