@@ -28,16 +28,17 @@ import java.io.File
 
 enum class NavStatus { IDLE, PREVIEW, NAVIGATING, ARRIVED }
 
-/** One-shot camera instruction for the osmdroid map. [fitRoute] zooms to the whole route. */
+/** One-shot camera instruction for the osmdroid map. */
 data class FocusRequest(
     val id: Long,
     val point: LatLon,
     val zoom: Double = 16.0,
-    val fitRoute: RouteData? = null,
     /** False for per-fix following: move the center but keep the zoom the user chose. */
     val applyZoom: Boolean = true,
     /** Reset the map to north-up (used when the user taps the location button). */
-    val resetNorth: Boolean = false
+    val resetNorth: Boolean = false,
+    /** Place the car below the screen center so the route and next turns stay visible. */
+    val carAtBottom: Boolean = false
 )
 
 data class PhoneUiState(
@@ -341,7 +342,12 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             }
             NavStatus.IDLE, NavStatus.PREVIEW -> {
                 if (state.followUser) {
-                    emitFocus(point, if (state.mapZoom < 13.0) 16.0 else state.mapZoom)
+                    val showRoute = state.status == NavStatus.PREVIEW && state.route != null
+                    emitFocus(
+                        point,
+                        if (showRoute) 17.0 else if (state.mapZoom < 13.0) 16.0 else state.mapZoom,
+                        carAtBottom = showRoute
+                    )
                 }
                 sendStateAsync()
             }
@@ -358,7 +364,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         _ui.update { it.copy(followUser = true) }
         val point = state.userLocation
         if (point != null) {
-            emitFocus(point, if (state.status == NavStatus.PREVIEW) state.mapZoom.coerceIn(14.0, 18.0) else 16.0, resetNorth = true)
+            val zoom = when {
+                state.status == NavStatus.NAVIGATING || state.status == NavStatus.PREVIEW -> 17.0
+                else -> 16.0
+            }
+            emitFocus(point, zoom, resetNorth = true, carAtBottom = state.route != null)
         } else {
             if (visible) {
                 if (tracker.isRunning) tracker.restart() else tracker.start()
@@ -565,7 +575,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 thenTurnModifier = null,
                 distanceRemainingMeters = null,
                 etaSeconds = null,
-                followUser = false,
+                followUser = true,
                 message = null
             )
         }
@@ -634,10 +644,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 nextTurnType = null,
                 nextTurnModifier = null,
                 thenTurnText = null,
-                thenTurnModifier = null
+                thenTurnModifier = null,
+                followUser = true
             )
         }
-        emitFocus(place.latLon, 14.0, fitRoute = route)
+        focusOnRouteStart(route)
         viewModelScope.launch {
             sendStateNow()
             sendRouteToAll(route)
@@ -698,7 +709,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                             etaSeconds = route.durationSeconds
                         )
                     }
-                    emitFocus(place.latLon, 14.0, fitRoute = route)
+                    focusOnRouteStart(route)
                     // Send the preview route and its distance/time to the watch right away.
                     sendStateNow()
                     sendRouteToAll(route)
@@ -772,7 +783,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 message = null
             ).withProgress(progress)
         }
-        emitFocus(position, 17.0)
+        emitFocus(position, 17.0, resetNorth = true, carAtBottom = true)
         viewModelScope.launch {
             val current = _ui.value.route ?: return@launch
             sendRouteToAll(current)
@@ -864,7 +875,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 _ui.update {
                     it.copy(rerouting = true, offRoute = true).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 17.0, applyZoom = false)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true)
                 sendStateAsync()
                 requestReroute(route, point)
             }
@@ -873,7 +884,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 _ui.update {
                     it.copy(rerouting = rerouteInFlight, offRoute = isOffRoute).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 17.0, applyZoom = false)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true)
                 sendStateAsync()
             }
         }
@@ -932,12 +943,17 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             speedMps = s.speedMps,
             locationSource = s.locationSource,
             locationAtMs = lastAnyFixAtMs,
+            darkMode = s.darkMode,
+            mapStyle = s.mapStyleId,
             sentAtMs = System.currentTimeMillis()
         )
         return when (s.status) {
             NavStatus.IDLE, NavStatus.PREVIEW -> {
                 val route = s.route
                 val destination = route?.destination ?: s.destination?.latLon
+                val previewProgress = if (s.status == NavStatus.PREVIEW && route != null && s.userLocation != null) {
+                    RouteProjector.progress(s.userLocation, route)
+                } else null
                 base.copy(
                     navActive = false,
                     arrived = false,
@@ -945,10 +961,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                     destinationName = route?.destinationName ?: s.destination?.name,
                     destinationLat = destination?.lat,
                     destinationLon = destination?.lon,
-                    distanceRemainingMeters = route?.distanceMeters,
-                    etaSeconds = route?.durationSeconds,
+                    distanceRemainingMeters = previewProgress?.remainingMeters ?: route?.distanceMeters,
+                    etaSeconds = previewProgress?.remainingSeconds ?: route?.durationSeconds,
+                    nextTurnText = previewProgress?.nextTurnText,
+                    nextTurnDistanceMeters = previewProgress?.nextTurnDistanceMeters,
+                    nextTurnType = previewProgress?.nextTurnType,
+                    nextTurnModifier = previewProgress?.nextTurnModifier,
+                    thenTurnText = previewProgress?.thenTurnText,
+                    thenTurnModifier = previewProgress?.thenTurnModifier,
                     profile = route?.profile ?: s.mode.profile,
-                    darkMode = s.darkMode,
+                    mapStyle = s.mapStyleId,
                     message = when {
                         !s.networkAvailable -> "Phone has no internet"
                         s.status == NavStatus.PREVIEW && route != null -> "Route ready. Start on phone."
@@ -1037,7 +1059,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private suspend fun preSendCachedTiles(route: RouteData) {
         val nodes = wear.connectedWatchNodes()
         if (nodes.isEmpty()) return
-        tileStore.sendCachedTilesAlongRoute(route) { key, bytes ->
+        val s = _ui.value
+        tileStore.sendCachedTilesAlongRoute(route, MapStyles.tileSource(s.mapStyleId, s.darkMode)) { key, bytes ->
             if (!linkActive) return@sendCachedTilesAlongRoute false
             var any = false
             for (node in nodes) {
@@ -1085,8 +1108,10 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     override fun onTileRequest(nodeId: String, key: TileKey) {
         if (!linkActive) return
+        val s = _ui.value
+        val source = MapStyles.tileSource(s.mapStyleId, s.darkMode)
         viewModelScope.launch {
-            val bytes = tileStore.getTile(key) ?: return@launch
+            val bytes = tileStore.getTile(key, source) ?: return@launch
             if (linkActive) wear.sendTile(nodeId, key, bytes)
         }
     }
@@ -1119,13 +1144,22 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         return if (route.version == version) route else null
     }
 
-    override suspend fun lanTile(key: TileKey): ByteArray? = tileStore.getTile(key)
+    override suspend fun lanTile(key: TileKey): ByteArray? {
+        val s = _ui.value
+        return tileStore.getTile(key, MapStyles.tileSource(s.mapStyleId, s.darkMode))
+    }
 
     // ---------------------------------------------------------------- helpers
 
-    private fun emitFocus(point: LatLon, zoom: Double, fitRoute: RouteData? = null, applyZoom: Boolean = true, resetNorth: Boolean = false) {
+    /** Close north-up camera on the route start with the car below the center. */
+    private fun focusOnRouteStart(route: RouteData) {
+        val point = _ui.value.userLocation ?: route.points.firstOrNull() ?: route.destination
+        emitFocus(point, 17.0, resetNorth = true, carAtBottom = true)
+    }
+
+    private fun emitFocus(point: LatLon, zoom: Double, applyZoom: Boolean = true, resetNorth: Boolean = false, carAtBottom: Boolean = false) {
         focusCounter += 1
-        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, fitRoute, applyZoom, resetNorth)) }
+        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, applyZoom, resetNorth, carAtBottom)) }
     }
 
     fun clearMessage() {

@@ -58,6 +58,7 @@ private class OsmTileSource(name: String, private val urlTemplate: String) : Onl
 }
 
 private val osmSource = OsmTileSource("OSM-Standard", Net.TILE_LIGHT_URL)
+private val cartoDarkSource = OsmTileSource("CARTO-Dark", Net.TILE_CARTO_DARK_URL)
 
 /**
  * osmdroid MapView that also supports free 360-degree two-finger rotation in every mode.
@@ -65,13 +66,18 @@ private val osmSource = OsmTileSource("OSM-Standard", Net.TILE_LIGHT_URL)
  */
 class RotatingMapView(context: Context) : MapView(context) {
     private var lastAngle: Float? = null
+    private var rotationAccum = 0f
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> lastAngle = null
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                lastAngle = null
+                rotationAccum = 0f
+            }
             MotionEvent.ACTION_POINTER_DOWN -> if (ev.pointerCount >= 2) {
                 lastAngle = angleOf(ev)
+                rotationAccum = 0f
             }
             MotionEvent.ACTION_MOVE -> if (ev.pointerCount >= 2) {
                 val angle = angleOf(ev)
@@ -80,13 +86,19 @@ class RotatingMapView(context: Context) : MapView(context) {
                     var delta = angle - last
                     while (delta > 180f) delta -= 360f
                     while (delta < -180f) delta += 360f
-                    if (kotlin.math.abs(delta) > 0.05f) {
-                        mapOrientation = (mapOrientation - delta + 360f) % 360f
+                    // Small angle noise during a pinch must not turn the map.
+                    rotationAccum += delta
+                    if (kotlin.math.abs(rotationAccum) >= 6f) {
+                        // Same direction as the fingers: clockwise fingers turn the map clockwise.
+                        val next = (mapOrientation + rotationAccum) % 360f
+                        mapOrientation = if (next < 0f) next + 360f else next
+                        rotationAccum = 0f
                     }
                 }
                 lastAngle = angle
             } else {
                 lastAngle = null
+                rotationAccum = 0f
             }
         }
         return super.dispatchTouchEvent(ev)
@@ -100,18 +112,24 @@ class RotatingMapView(context: Context) : MapView(context) {
 }
 
 private fun tileFilter(style: MapStyle, dark: Boolean): ColorMatrixColorFilter? {
-    // The default style follows the light/dark theme. The other game styles have their own look.
-    if (style.id == MapStyles.DEFAULT.id) {
-        return if (dark) {
-            ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
-                -1f, 0f, 0f, 0f, 255f,
-                0f, -1f, 0f, 0f, 255f,
-                0f, 0f, -1f, 0f, 255f,
-                0f, 0f, 0f, 1f, 0f
-            )))
-        } else null
-    }
+    // Los Santos uses ready-coloured dark tiles (or plain light OSM). No filter is needed.
+    if (MapStyles.tileHasFinalColors(style.id)) return null
     return ColorMatrixColorFilter(ColorMatrix(style.matrix))
+}
+
+/** Shifts the map center north so the car marker sits below the middle of the screen. */
+private fun centerWithCarOffset(map: MapView, point: GeoPoint): GeoPoint {
+    val h = map.height
+    if (h <= 0 || map.mapOrientation != 0f) return point
+    return try {
+        val proj = map.projection
+        val px = proj.toPixels(point, android.graphics.Point())
+        px.y = (px.y - h * 0.14f).toInt()
+        val shifted = proj.fromPixels(px.x, px.y)
+        GeoPoint(shifted.latitude, shifted.longitude)
+    } catch (_: Exception) {
+        point
+    }
 }
 
 /**
@@ -137,11 +155,17 @@ fun PhoneMap(
         modifier = modifier,
         factory = { ctx ->
             RotatingMapView(ctx).apply {
-                setTileSource(osmSource)
-                mapOverlay.setColorFilter(tileFilter(MapStyles.byId(state.mapStyleId), state.darkMode))
+                val initialStyle = MapStyles.byId(state.mapStyleId)
+                val initialSource = if (MapStyles.tileSource(initialStyle.id, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) cartoDarkSource else osmSource
+                setTileSource(initialSource)
+                mapOverlay.setColorFilter(tileFilter(initialStyle, state.darkMode))
                 setTilesScaledToDpi(true)
                 setMultiTouchControls(true)
                 setBuiltInZoomControls(false)
+                // One world only: panning stops at the map edge, no repeated worlds.
+                overlayManager.tilesOverlay.setHorizontalWrapEnabled(false)
+                overlayManager.tilesOverlay.setVerticalWrapEnabled(false)
+                setScrollableAreaLimitDouble(BoundingBox(85.0, -180.0, -85.0, 180.0))
                 minZoomLevel = 2.0
                 maxZoomLevel = 19.0
                 setUseDataConnection(true)
@@ -173,8 +197,9 @@ fun PhoneMap(
             map.setUseDataConnection(state.networkAvailable)
             val style = MapStyles.byId(state.mapStyleId)
 
-            if (map.tileProvider.tileSource.name() != osmSource.name()) {
-                map.setTileSource(osmSource)
+            val wantedSource = if (MapStyles.tileSource(style.id, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) cartoDarkSource else osmSource
+            if (map.tileProvider.tileSource.name() != wantedSource.name()) {
+                map.setTileSource(wantedSource)
             }
             map.mapOverlay.setColorFilter(tileFilter(style, state.darkMode))
 
@@ -244,23 +269,20 @@ fun PhoneMap(
             map.mapOrientation = 0f
         }
         val target = GeoPoint(focus.point.lat, focus.point.lon)
-        val fit = focus.fitRoute
-        if (fit != null && fit.points.size >= 2) {
-            suppressUntil.set(SystemClock.elapsedRealtime() + 900L)
-            val points = fit.points.map { GeoPoint(it.lat, it.lon) }
-            // Leave room for the top search bar and the bottom route panel.
-            map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, 110)
-        } else if (!focus.applyZoom) {
-            // Per-fix follow: jump to the new position, keep the user's zoom level.
-            suppressUntil.set(SystemClock.elapsedRealtime() + 80L)
-            map.controller.setCenter(target)
-        } else if (state.isNavigating) {
-            suppressUntil.set(SystemClock.elapsedRealtime() + 80L)
-            map.controller.setCenter(target)
+        // In navigation and route preview the car sits below the center so the route
+        // and the next turns stay visible above it.
+        val cameraTarget = if (focus.carAtBottom) centerWithCarOffset(map, target) else target
+        if (!focus.applyZoom) {
+            // Per-fix follow: move to the new position at once, keep the user's zoom level.
+            suppressUntil.set(SystemClock.elapsedRealtime() + 120L)
+            map.controller.setCenter(cameraTarget)
+        } else if (state.isNavigating || focus.carAtBottom) {
+            suppressUntil.set(SystemClock.elapsedRealtime() + 300L)
+            map.controller.setCenter(cameraTarget)
             map.controller.setZoom(focus.zoom)
         } else {
             suppressUntil.set(SystemClock.elapsedRealtime() + 800L)
-            map.controller.animateTo(target, focus.zoom, 300L)
+            map.controller.animateTo(cameraTarget, focus.zoom, 300L)
         }
     }
 

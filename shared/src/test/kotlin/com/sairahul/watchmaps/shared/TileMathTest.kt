@@ -89,12 +89,21 @@ class TileMathTest {
     }
 
     @Test
-    fun visibleTilesWrapAroundTheAntimeridian() {
+    fun visibleTilesStayInsideOneWorldAtTheAntimeridian() {
         val placements = TileMath.visibleTiles(LatLon(0.0, 179.99), 3, 700f, 400f)
         val xs = placements.map { it.key.x }.toSet()
-        assertTrue("expected wrapped tile x=0, got $xs", xs.contains(0))
+        // One world only: the tiles from the other side of the map are not repeated.
+        assertFalse("x=0 must not be shown next to the east edge, got $xs", xs.contains(0))
         assertTrue("expected tile x=7, got $xs", xs.contains(7))
-        for (t in placements) assertFalse(t.key.x < 0 || t.key.x > 7)
+        for (t in placements) assertTrue(t.key.x in 0..7)
+    }
+
+    @Test
+    fun followCenterPutsTheCarBelowTheMiddle() {
+        val point = LatLon(17.385, 78.4867)
+        val center = TileMath.followCenter(point, 17, 60f)
+        val (_, y) = TileMath.latLonToScreen(point, center, 17, 402f, 476f)
+        assertEquals(238f + 60f, y, 0.5f)
     }
 
     @Test

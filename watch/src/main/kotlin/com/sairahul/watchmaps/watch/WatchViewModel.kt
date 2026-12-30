@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sairahul.watchmaps.shared.LatLon
 import com.sairahul.watchmaps.shared.LiveState
+import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.RouteCodec
 import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.StateCodec
@@ -49,7 +50,10 @@ data class WatchUiState(
 class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallbacks, WatchLanCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_watch", Application.MODE_PRIVATE)
     private val routeFile = File(app.filesDir, "last_route.json")
-    private val tileCache = TileCache(File(app.filesDir, "tiles_osm"), maxBytes = WATCH_CACHE_BYTES)
+    private val tileCaches = mapOf(
+        MapStyles.TILE_SOURCE_OSM to TileCache(File(app.filesDir, "tiles_osm"), maxBytes = WATCH_CACHE_BYTES),
+        MapStyles.TILE_SOURCE_CARTO_DARK to TileCache(File(app.filesDir, "tiles_carto_dark"), maxBytes = WATCH_CACHE_BYTES)
+    )
 
     private val _ui = MutableStateFlow(restore())
     val ui: StateFlow<WatchUiState> = _ui.asStateFlow()
@@ -123,12 +127,32 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     // ---------------------------------------------------------------- camera
 
+    private fun sourceFor(state: LiveState?): String =
+        MapStyles.tileSource(state?.mapStyle, state?.darkMode ?: true)
+
+    private fun cacheFor(source: String): TileCache =
+        tileCaches[source] ?: tileCaches.getValue(MapStyles.TILE_SOURCE_OSM)
+
+    /** Camera center for follow mode: the car sits a little below the center while a route is set. */
+    private fun followTarget(point: LatLon, zoom: Int, hasRoute: Boolean): LatLon =
+        if (hasRoute) TileMath.followCenter(point, zoom, CAR_OFFSET_PX) else point
+
     fun zoomIn() {
-        _ui.update { it.copy(zoom = (it.zoom + 1).coerceAtMost(TileMath.MAX_ZOOM)) }
+        _ui.update { s ->
+            val z = (s.zoom + 1).coerceAtMost(TileMath.MAX_ZOOM)
+            val pos = s.state?.position
+            val c = if (s.follow && pos != null) followTarget(pos, z, s.route != null || s.state?.routeVersion != 0) else s.center
+            s.copy(zoom = z, center = c)
+        }
     }
 
     fun zoomOut() {
-        _ui.update { it.copy(zoom = (it.zoom - 1).coerceAtLeast(TileMath.MIN_ZOOM)) }
+        _ui.update { s ->
+            val z = (s.zoom - 1).coerceAtLeast(TileMath.MIN_ZOOM)
+            val pos = s.state?.position
+            val c = if (s.follow && pos != null) followTarget(pos, z, s.route != null || s.state?.routeVersion != 0) else s.center
+            s.copy(zoom = z, center = c)
+        }
     }
 
     fun onDrag(dx: Float, dy: Float) {
@@ -138,10 +162,17 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         }
     }
 
-    /** Centers on the user. If there is no user fix yet, centers on the route instead. */
+    /** Centers on the car (current location). If there is no fix yet, centers on the route instead. */
     fun recenter() {
         val s = _ui.value
-        val target = s.state?.position ?: s.route?.destination ?: s.route?.points?.firstOrNull() ?: return
+        val pos = s.state?.position
+        if (pos != null) {
+            val z = s.zoom.coerceAtLeast(PREVIEW_ZOOM)
+            val hasRoute = s.route != null || s.state?.routeVersion != 0
+            _ui.update { it.copy(zoom = z, center = followTarget(pos, z, hasRoute), follow = true) }
+            return
+        }
+        val target = s.route?.destination ?: s.route?.points?.firstOrNull() ?: return
         _ui.update { it.copy(center = target, follow = true) }
     }
 
@@ -159,11 +190,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val known = _ui.value.tiles
+            val cache = cacheFor(sourceFor(_ui.value.state))
             val loaded = HashMap<TileKey, Bitmap>()
             val toRequest = ArrayList<TileKey>()
             for (key in unique) {
                 if (known.containsKey(key)) continue
-                val cached = tileCache.get(key)
+                val cached = cache.get(key)
                 if (cached != null) {
                     val bitmap = decodeTile(cached)
                     if (bitmap != null) {
@@ -222,10 +254,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         viewModelScope.launch(Dispatchers.IO) {
             // A tile already on disk is never downloaded again. If the phone pre-sent a tile
             // the watch already has, keep the cached copy.
-            val data = if (tileCache.contains(key)) {
-                tileCache.get(key) ?: bytes
+            val cache = cacheFor(sourceFor(_ui.value.state))
+            val data = if (cache.contains(key)) {
+                cache.get(key) ?: bytes
             } else {
-                tileCache.put(key, bytes)
+                cache.put(key, bytes)
                 bytes
             }
             val bitmap = decodeTile(data) ?: return@launch
@@ -276,8 +309,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             return
         }
         val started = state.navActive && old.state?.navActive != true
+        val routeChanged = state.routeVersion != old.state?.routeVersion
+        val sourceChanged = sourceFor(state) != sourceFor(old.state)
         val position = state.position
         val destination = destinationOf(state)
+        val hasRoute = state.routeVersion != 0
 
         var newRoute = old.route
         if (state.routeVersion == 0) {
@@ -289,13 +325,22 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         var center = old.center
         var follow = old.follow
         var zoom = old.zoom
-        if (started) {
-            // A new journey on the phone: zoom in and follow the user on the watch.
+        if (started || (routeChanged && hasRoute)) {
+            // New route or a new journey: close north-up view that follows the car.
             follow = true
-            zoom = 16
-            center = position ?: destination ?: center
-        } else if (follow && position != null) {
-            center = position
+            zoom = PREVIEW_ZOOM
+        }
+        if (follow && position != null) {
+            // Follow mode: always move the map with the car, also in route preview.
+            center = followTarget(position, zoom, hasRoute)
+        } else if (follow && started) {
+            center = destination ?: center
+        }
+
+        // When the tile server changes (for example theme switch) old tiles are wrong.
+        val tiles = if (sourceChanged) emptyMap() else old.tiles
+        if (sourceChanged) {
+            synchronized(tileLock) { lastTileRequestAt.clear() }
         }
 
         _ui.update {
@@ -305,9 +350,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 phoneConnected = true,
                 center = center,
                 follow = follow,
-                zoom = zoom
+                zoom = zoom,
+                tiles = tiles
             )
         }
+        if (sourceChanged && lastVisibleKeys.isNotEmpty()) ensureTiles(lastVisibleKeys)
         persistState(state)
         if (state.routeVersion == 0) {
             deleteRouteFile()
@@ -328,11 +375,18 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             // The state message may arrive just after the channel; if so, the ticker asks again.
             if (route.version != version || _ui.value.state?.routeVersion != version) return@launch
             _ui.update { s ->
-                val preview = s.state?.navActive != true && s.state?.arrived != true
-                if (preview) {
-                    // Preview route: fit the whole route on screen until navigation starts.
-                    val (fitCenter, fitZoom) = routeFit(route)
-                    s.copy(route = route, phoneConnected = true, center = fitCenter, zoom = fitZoom, follow = false)
+                val pos = s.state?.position ?: route.points.firstOrNull()
+                val hasRoute = s.state?.routeVersion != 0
+                val zoom = if (s.state?.navActive == true || s.state?.routeVersion != 0) maxOf(s.zoom, PREVIEW_ZOOM) else s.zoom
+                if (pos != null && s.follow) {
+                    // North-up close view that follows the car, also in route preview.
+                    s.copy(
+                        route = route,
+                        phoneConnected = true,
+                        center = followTarget(pos, zoom, hasRoute),
+                        zoom = zoom,
+                        follow = true
+                    )
                 } else {
                     s.copy(route = route, phoneConnected = true)
                 }
@@ -357,29 +411,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             }
             bridge.requestRoute()
         }
-    }
-
-    /** Center and integer zoom that show the whole route inside the 402 x 476 screen. */
-    private fun routeFit(route: RouteData): Pair<LatLon, Int> {
-        val points = route.points
-        if (points.isEmpty()) return route.destination to 16
-        var minLat = 90.0
-        var maxLat = -90.0
-        var minLon = 180.0
-        var maxLon = -180.0
-        for (p in points) {
-            if (p.lat < minLat) minLat = p.lat
-            if (p.lat > maxLat) maxLat = p.lat
-            if (p.lon < minLon) minLon = p.lon
-            if (p.lon > maxLon) maxLon = p.lon
-        }
-        val center = LatLon((minLat + maxLat) / 2.0, (minLon + maxLon) / 2.0)
-        for (z in 16 downTo TileMath.MIN_ZOOM) {
-            val dx = TileMath.lonToWorldX(maxLon, z) - TileMath.lonToWorldX(minLon, z)
-            val dy = TileMath.latToWorldY(minLat, z) - TileMath.latToWorldY(maxLat, z)
-            if (dx <= 360.0 && dy <= 380.0) return center to z
-        }
-        return center to TileMath.MIN_ZOOM
     }
 
     private fun destinationOf(state: LiveState): LatLon? {
@@ -419,7 +450,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             null
         }
         val center = restoredState?.position ?: route?.destination ?: LatLon(20.0, 0.0)
-        return WatchUiState(state = restoredState, route = route, center = center, zoom = 16, follow = true)
+        val zoom = if (restoredState?.navActive == true || restoredState?.routeVersion != 0) PREVIEW_ZOOM else 16
+        return WatchUiState(state = restoredState, route = route, center = center, zoom = zoom, follow = true)
     }
 
     private fun persistState(state: LiveState) {
@@ -440,6 +472,10 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         const val ROUTE_REQUEST_GAP_MS = 2_000L
         const val MAX_MEMORY_TILES = 36
         const val WATCH_CACHE_BYTES = 48L * 1024L * 1024L
+        /** Close navigation zoom on the watch (integer zoom). */
+        const val PREVIEW_ZOOM = 17
+        /** Screen pixels between the car and the center so the route ahead stays visible. */
+        const val CAR_OFFSET_PX = 60f
         private const val KEY_STATE = "last_live_state"
     }
 }

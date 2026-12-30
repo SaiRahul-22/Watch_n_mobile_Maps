@@ -290,7 +290,7 @@ fun PhoneRoot(
                     Spacer(Modifier.height(8.dp))
                 }
             }
-            Attribution(onClick = { runCatching { uriHandler.openUri(Net.MAP_COPYRIGHT_URL) } })
+            Attribution(state = state, onClick = { runCatching { uriHandler.openUri(Net.MAP_COPYRIGHT_URL) } })
         }
 
         if (state.showSearchSheet) {
@@ -442,10 +442,15 @@ private fun RoundMapButton(symbol: String, description: String, accent: Boolean,
 }
 
 @Composable
-private fun Attribution(onClick: () -> Unit) {
+private fun Attribution(state: PhoneUiState, onClick: () -> Unit) {
     val c = LocalPalette.current
+    val text = if (MapStyles.tileSource(state.mapStyleId, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) {
+        "© OpenStreetMap contributors · © CARTO"
+    } else {
+        "© OpenStreetMap contributors"
+    }
     Text(
-        text = "© OpenStreetMap contributors",
+        text = text,
         color = c.text,
         fontSize = 10.sp,
         modifier = Modifier

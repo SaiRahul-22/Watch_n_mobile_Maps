@@ -2,8 +2,9 @@ package com.sairahul.watchmaps.shared
 
 /**
  * Seven game map styles, based on the worlds of the Waypoint reference app.
- * The base map is OSM raster tiles. Each style changes the tile colours with a 4x5 colour
- * matrix, the route colour and the navigation icon (car) colour.
+ * The default style (Los Santos) uses clean dark CARTO raster tiles in dark mode and plain OSM
+ * in light mode, like the Waypoint preview. The other styles change OSM tile colours with a
+ * 4x5 colour matrix. Each style has its own route and car colour.
  */
 data class MapStyle(
     val id: String,
@@ -22,9 +23,9 @@ object MapStyles {
         name = "Los Santos",
         // Light olive city map.
         matrix = floatArrayOf(
-            0.85f, 0f, 0f, 0f, 10f,
-            0f, 0.93f, 0f, 0f, 14f,
-            0f, 0f, 0.72f, 0f, 4f,
+            1f, 0f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f, 0f,
             0f, 0f, 0f, 1f, 0f
         ),
         routeColor = "#B786ED",
@@ -115,8 +116,18 @@ object MapStyles {
         navColor = "#8C503D"
     )
 
-    /** The default style: red car icon. */
+    /** The default style: clean dark Los Santos look with a red car icon. */
     val DEFAULT = LOS_SANTOS
+
+    const val TILE_SOURCE_OSM = "osm"
+    const val TILE_SOURCE_CARTO_DARK = "carto_dark"
+
+    /** Tile server that matches the style: the default uses dark CARTO tiles in dark mode. */
+    fun tileSource(styleId: String?, dark: Boolean): String =
+        if (byId(styleId).id == LOS_SANTOS.id && dark) TILE_SOURCE_CARTO_DARK else TILE_SOURCE_OSM
+
+    /** True when the tile image is already in the final colours and needs no colour matrix. */
+    fun tileHasFinalColors(styleId: String?): Boolean = byId(styleId).id == LOS_SANTOS.id
 
     val ALL: List<MapStyle> = listOf(
         LOS_SANTOS, NIGHT_CITY, OLD_WEST, PIXEL,

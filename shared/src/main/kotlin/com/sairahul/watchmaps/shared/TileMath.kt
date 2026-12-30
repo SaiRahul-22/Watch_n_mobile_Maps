@@ -123,13 +123,16 @@ object TileMath {
         val top = centerY - heightPx / 2.0
         val minTx = floor(left / TILE_SIZE).toInt()
         val maxTx = floor((left + widthPx - 0.001) / TILE_SIZE).toInt()
-        val minTy = floor(top / TILE_SIZE).toInt().coerceIn(0, n - 1)
-        val maxTy = floor((top + heightPx - 0.001) / TILE_SIZE).toInt().coerceIn(0, n - 1)
-        val result = ArrayList<TilePlacement>((maxTx - minTx + 1) * (maxTy - minTy + 1))
+        val minTy = floor(top / TILE_SIZE).toInt()
+        val maxTy = floor((top + heightPx - 0.001) / TILE_SIZE).toInt()
+        val result = ArrayList<TilePlacement>()
+        // One world only: tiles outside the world are not wrapped to the other side.
         for (ty in minTy..maxTy) {
+            if (ty !in 0 until n) continue
             for (tx in minTx..maxTx) {
+                if (tx !in 0 until n) continue
                 result += TilePlacement(
-                    key = TileKey.of(z, tx, ty),
+                    key = TileKey(z, tx, ty),
                     left = (tx * TILE_SIZE - left).toFloat(),
                     top = (ty * TILE_SIZE - top).toFloat(),
                     sizePx = TILE_SIZE.toFloat()
@@ -137,6 +140,18 @@ object TileMath {
             }
         }
         return result
+    }
+
+    /**
+     * Center point that puts [point] below the middle of the screen (north-up), so the route
+     * ahead stays visible. [offsetDownPx] is how far below the center the point is drawn.
+     */
+    fun followCenter(point: LatLon, zoom: Int, offsetDownPx: Float): LatLon {
+        val z = zoom.coerceIn(0, TileKey.MAX_ZOOM)
+        val ws = worldSize(z)
+        val x = lonToWorldX(point.lon, z)
+        val y = (latToWorldY(point.lat, z) - offsetDownPx).coerceIn(0.0, ws - 1e-6)
+        return LatLon(worldYToLat(y, z), worldXToLon(x, z))
     }
 
     /**
