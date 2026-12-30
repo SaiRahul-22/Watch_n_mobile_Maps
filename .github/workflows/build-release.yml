@@ -3,6 +3,8 @@ name: Build and release APKs
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -26,13 +28,11 @@ jobs:
       - name: Install Android platform and build tools
         shell: bash
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           SDKM=$(command -v sdkmanager || true)
           if [ -z "$SDKM" ]; then
             SDKROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
             SDKM=$(ls "$SDKROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)
           fi
-          echo "sdkmanager=$SDKM"
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
           "$SDKM" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
@@ -47,22 +47,17 @@ jobs:
           shopt -s nullglob
           parts=(bootstrap/parts/*)
           if [ ${#parts[@]} -gt 0 ]; then
-            echo "Expanding bootstrap source archive..."
             cat "${parts[@]}" > /tmp/source.tar.xz.b64
             base64 -d /tmp/source.tar.xz.b64 > /tmp/source.tar.xz
             tar -xJf /tmp/source.tar.xz -C .
-            # Remove files that the new version dropped (for example old source files).
             if [ -f delete.txt ]; then
-              while IFS= read -r obsolete; do
-                [ -n "$obsolete" ] || continue
-                git rm -q --ignore-unmatch -- "$obsolete" 2>/dev/null || true
-                rm -f -- "$obsolete"
+              while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                git rm -q --ignore-unmatch -- "$f" 2>/dev/null || true
+                rm -f -- "$f"
               done < delete.txt
               rm -f delete.txt
             fi
-            # Keep the workflow that is already on the branch; the archive copy may be older.
-            git checkout -- .github/workflows/build-release.yml
-            # The wrapper jar is generated here instead of being stored in the archive.
             if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
               gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
             fi
@@ -71,11 +66,9 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Add Watch Maps phone, watch, and shared source"
+              git commit -m "Update source for MapsWear V1.5"
               git push origin HEAD:main
             fi
-          else
-            echo "Source files are already in the repository."
           fi
 
       - name: Test shared logic and build both release APKs
@@ -88,41 +81,34 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.5.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.5.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.0
+          tag_name: v1.5.0
           target_commitish: main
-          name: MapsWear V1
+          name: MapsWear V1.5
           body: |
-            MapsWear V1 adds seven game map styles, busier map controls and a new two-map logo.
+            MapsWear V1.5 fixes the navigation gaps found on the real ride.
 
-            - Seven game map styles: Los Santos (default, red car), Night City, Old West, Pixel World, Green Terminal, Exclusion Zone and Machine Atlas. Pick a style on the phone; the watch follows it.
-            - Each style has its own route colour and car cursor colour on the phone and watch.
-            - The map on the phone rotates freely through 360 degrees with two fingers, also with a destination set.
-            - A location button is shown in normal view, destination mode and navigation.
-            - The watch zoom buttons are in one horizontal row above the map; tap the location button to recenter, long press to hide or show the zoom buttons.
-            - The app is renamed to MapsWear V1 with a new two-map icon.
+            - Close north-up view after search on phone and watch: the car is below the center and the next turns are above it. No full-route zoom-out.
+            - Map follow: the phone and the watch move the map with the car while a route is set and during navigation.
+            - Two-finger rotation direction fixed. Small pinch noise no longer turns the map. Route start and the location button reset north-up.
+            - One world only: no repeated worlds when you zoom out or pan to the edge.
+            - Los Santos default map uses clean dark CARTO tiles in dark mode (plain OSM in light mode) with a red car and violet route.
+            - Watch layout follows the drawing: connected dot and green turn card on top, car on the map, then speedometer, +, - and location row above the trip card.
+            - Watch location button centers on the car. Long press it to hide or show + and -.
+            - Removed the idle placeholder text on the watch. Map attribution is small.
 
-            - Bluetooth link: the watch now connects to the phone over direct Bluetooth (paired phone app) as well as the Wear OS data layer and the same-Wi-Fi link. No hotspot is needed.
-            - Phone sleeps, watch stays on: when you set a destination the phone keeps GPS, re-routing and the watch link alive with a foreground service while its screen sleeps. The watch screen stays on until arrival or cancel.
-            - Pinch zoom on the watch: use two fingers to zoom. The + and - buttons are now small, transparent and in one horizontal row. Long press the location button to hide or show them.
-            - Tiny round speedometer on the watch (km/h) and a small ETA line.
-            - Light and dark theme is synced from the phone to the watch.
-            - Search accepts pasted latitude,longitude (for example 17.3616, 78.4747, geo:17.36,78.47 or a Google Maps link).
-            - Bike mode is now a motorbike (not bicycle), routed with the Valhalla motorcycle profile.
-            - Faster, more accurate off-route recovery while navigating.
+            - `MapsWear-Phone-V1.5.apk`: Android phone (Android 8.0+).
+            - `MapsWear-Watch-V1.5.apk`: Oppo Watch 46mm with Wear Installer 2.
 
-            - `MapsWear-Phone-V1.apk`: install on the Android phone (Android 8.0 or newer).
-            - `MapsWear-Watch-V1.apk`: install on the Oppo Watch 46mm with Wear Installer 2.
-
-            Both APKs are signed with the same key in `keystore/`, so they install as updates over 1.2.1.
-            Map tiles © OpenStreetMap contributors. Search by Photon. Routes by FOSSGIS OSRM and Valhalla.
+            Both APKs use the same signing key, so they install as updates over 1.4.0.
+            Map tiles © OpenStreetMap contributors. Dark basemap © CARTO. Search by Photon. Routes by FOSSGIS OSRM and Valhalla.
           files: |
-            release/MapsWear-Phone-V1.apk
-            release/MapsWear-Watch-V1.apk
+            release/MapsWear-Phone-V1.5.apk
+            release/MapsWear-Watch-V1.5.apk
           fail_on_unmatched_files: true
