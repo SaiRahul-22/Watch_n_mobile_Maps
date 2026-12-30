@@ -172,8 +172,7 @@ fun WatchScreen(
     onZoomOut: () -> Unit,
     onRecenter: () -> Unit,
     onDrag: (Float, Float) -> Unit,
-    onVisibleTiles: (List<TileKey>) -> Unit,
-    onExit: () -> Unit
+    onVisibleTiles: (List<TileKey>) -> Unit
 ) {
     var widthPx by remember { mutableStateOf(0) }
     var heightPx by remember { mutableStateOf(0) }
@@ -203,24 +202,22 @@ fun WatchScreen(
             colorFilter = ColorMatrixColorFilter(ColorMatrix(MapStyles.tileMatrix(mapStyle.id, dark)))
         }
     }
-    // Map gesture: every touch is consumed so Wear OS does not close the app on a swipe in
-    // the middle of the screen. Only a swipe that starts at the far left edge exits the app.
+    // Map gesture: drag with one finger, pinch with two fingers. Every touch is consumed
+    // so Wear OS does not close the app on a swipe. The left-edge swipe exit is disabled.
     val gestureModifier = Modifier.pointerInput(Unit) {
-        val exitDistancePx = 48.dp.toPx()
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
-            val edgeStart = down.position.x <= size.width * 0.10f
-            var edgeTriggered = false
-            var totalDx = 0f
-            var totalDy = 0f
+            awaitFirstDown(requireUnconsumed = false)
             while (true) {
                 val event = awaitPointerEvent()
                 val pressed = event.changes.filter { it.pressed }
-                event.changes.forEach { it.consume() }
-                if (pressed.isEmpty()) break
+                if (pressed.isEmpty()) {
+                    event.changes.forEach { it.consume() }
+                    break
+                }
                 if (pressed.size >= 2) {
                     val zoom = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    event.changes.forEach { it.consume() }
                     if (zoom != 1f) {
                         zoomAccum += (zoom - 1f)
                         while (zoomAccum >= 0.35f) {
@@ -232,19 +229,12 @@ fun WatchScreen(
                             onZoomOut()
                         }
                     }
-                    val pan = event.calculatePan()
                     if (pan.x != 0f || pan.y != 0f) onDrag(pan.x, pan.y)
                 } else {
                     val change = pressed.first()
-                    val delta = change.positionChange()
-                    totalDx += delta.x
-                    totalDy += delta.y
-                    if (edgeStart && !edgeTriggered && totalDx > exitDistancePx && abs(totalDx) > abs(totalDy) * 1.5f) {
-                        edgeTriggered = true
-                        onExit()
-                    } else if (!edgeTriggered) {
-                        if (delta.x != 0f || delta.y != 0f) onDrag(delta.x, delta.y)
-                    }
+                    val delta = change.position - change.previousPosition
+                    change.consume()
+                    if (delta.x != 0f || delta.y != 0f) onDrag(delta.x, delta.y)
                 }
             }
         }

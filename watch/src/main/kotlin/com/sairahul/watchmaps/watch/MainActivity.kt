@@ -42,8 +42,7 @@ class MainActivity : ComponentActivity() {
                     onZoomOut = viewModel::zoomOut,
                     onRecenter = viewModel::recenter,
                     onDrag = viewModel::onDrag,
-                    onVisibleTiles = viewModel::onVisibleTiles,
-                    onExit = { finish() }
+                    onVisibleTiles = viewModel::onVisibleTiles
                 )
             }
         }

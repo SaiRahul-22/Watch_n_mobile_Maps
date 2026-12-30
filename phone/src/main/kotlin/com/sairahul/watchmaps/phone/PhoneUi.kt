@@ -195,30 +195,18 @@ fun PhoneRoot(
     var mapCenter by remember { mutableStateOf(LatLon(20.0, 0.0)) }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
-        if (state.mapStyleId == MapStyles.LOS_SANTOS.id && state.networkAvailable) {
-            // Default world: Waypoint Los Santos vector style over live OSM data.
-            PhoneVectorMap(
-                state = state,
-                onUserPanned = { center, zoom ->
-                    mapCenter = center
-                    onUserPanned(center, zoom)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            PhoneMap(
-                state = state,
-                onUserPanned = { center, zoom ->
-                    mapCenter = center
-                    onUserPanned(center, zoom)
-                },
-                onUserZoomed = { center, zoom ->
-                    mapCenter = center
-                    onUserZoomed(center, zoom)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        PhoneMap(
+            state = state,
+            onUserPanned = { center, zoom ->
+                mapCenter = center
+                onUserPanned(center, zoom)
+            },
+            onUserZoomed = { center, zoom ->
+                mapCenter = center
+                onUserZoomed(center, zoom)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Top: search bar, or the green turn-by-turn card while navigating.
         Column(

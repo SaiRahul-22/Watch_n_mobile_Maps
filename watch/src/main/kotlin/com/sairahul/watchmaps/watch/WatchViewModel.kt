@@ -185,6 +185,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             cameraTarget = target
             headingTarget = s.state?.bearingDegrees ?: headingTarget
             _ui.update { it.copy(zoom = z, center = target, follow = true) }
+            startCameraLoop()
             return
         }
         val target = s.route?.destination ?: s.route?.points?.firstOrNull() ?: return
@@ -568,7 +569,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         /** Close navigation zoom on the watch (integer zoom). */
         const val PREVIEW_ZOOM = 17
         /** Screen pixels between the car and the center so the route ahead stays visible. */
-        const val CAR_OFFSET_PX = 60f
+        const val CAR_OFFSET_PX = 118f
         /** Camera easing per 16 ms frame for smooth watch map movement. */
         const val FOLLOW_EASE = 0.20f
         private const val KEY_STATE = "last_live_state"
