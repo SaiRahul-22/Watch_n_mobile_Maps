@@ -10,7 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +67,7 @@ import com.sairahul.watchmaps.shared.formatDuration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Colours for the dark and light watch themes. The phone theme is followed. */
@@ -167,7 +172,8 @@ fun WatchScreen(
     onZoomOut: () -> Unit,
     onRecenter: () -> Unit,
     onDrag: (Float, Float) -> Unit,
-    onVisibleTiles: (List<TileKey>) -> Unit
+    onVisibleTiles: (List<TileKey>) -> Unit,
+    onExit: () -> Unit
 ) {
     var widthPx by remember { mutableStateOf(0) }
     var heightPx by remember { mutableStateOf(0) }
@@ -197,18 +203,48 @@ fun WatchScreen(
             colorFilter = ColorMatrixColorFilter(ColorMatrix(MapStyles.tileMatrix(mapStyle.id, dark)))
         }
     }
+    // Map gesture: every touch is consumed so Wear OS does not close the app on a swipe in
+    // the middle of the screen. Only a swipe that starts at the far left edge exits the app.
     val gestureModifier = Modifier.pointerInput(Unit) {
-        detectTransformGestures { _, pan, zoom, _ ->
-            if (pan.x != 0f || pan.y != 0f) onDrag(pan.x, pan.y)
-            if (zoom != 1f) {
-                zoomAccum += (zoom - 1f)
-                while (zoomAccum >= 0.35f) {
-                    zoomAccum -= 0.35f
-                    onZoomIn()
-                }
-                while (zoomAccum <= -0.35f) {
-                    zoomAccum += 0.35f
-                    onZoomOut()
+        val exitDistancePx = 48.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            val edgeStart = down.position.x <= size.width * 0.10f
+            var edgeTriggered = false
+            var totalDx = 0f
+            var totalDy = 0f
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                event.changes.forEach { it.consume() }
+                if (pressed.isEmpty()) break
+                if (pressed.size >= 2) {
+                    val zoom = event.calculateZoom()
+                    if (zoom != 1f) {
+                        zoomAccum += (zoom - 1f)
+                        while (zoomAccum >= 0.35f) {
+                            zoomAccum -= 0.35f
+                            onZoomIn()
+                        }
+                        while (zoomAccum <= -0.35f) {
+                            zoomAccum += 0.35f
+                            onZoomOut()
+                        }
+                    }
+                    val pan = event.calculatePan()
+                    if (pan.x != 0f || pan.y != 0f) onDrag(pan.x, pan.y)
+                } else {
+                    val change = pressed.first()
+                    val delta = change.positionChange()
+                    totalDx += delta.x
+                    totalDy += delta.y
+                    if (edgeStart && !edgeTriggered && totalDx > exitDistancePx && abs(totalDx) > abs(totalDy) * 1.5f) {
+                        edgeTriggered = true
+                        onExit()
+                    } else if (!edgeTriggered) {
+                        if (delta.x != 0f || delta.y != 0f) onDrag(delta.x, delta.y)
+                    }
                 }
             }
         }
@@ -275,7 +311,7 @@ fun WatchScreen(
                 val carColor = Color(android.graphics.Color.parseColor(mapStyle.navColor))
                 val showCar = route != null || state.state.routeVersion != 0
                 if (showCar) {
-                    val bearing = state.state.bearingDegrees ?: 0f
+                    val bearing = state.displayBearing ?: state.state?.bearingDegrees ?: 0f
                     rotate(degrees = bearing, pivot = userCenter) {
                         drawCircle(Color.Black.copy(alpha = 0.25f), radius = 15.dp.toPx(), center = Offset(ux, uy + 1.dp.toPx()))
                         // Wheels
@@ -312,7 +348,7 @@ fun WatchScreen(
                     }
                 } else {
                     drawCircle(colors.accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
-                    val bearing = state.state.bearingDegrees
+                    val bearing = state.displayBearing ?: state.state?.bearingDegrees
                     if (bearing != null) {
                         rotate(degrees = bearing, pivot = userCenter) {
                             val arrow = Path().apply {
@@ -388,32 +424,38 @@ fun WatchScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+                .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val live = state.state
             val route = state.route
             val showSpeed = live?.speedMps != null || live?.navActive == true
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
+            // Speed stays in the left corner and location stays in the right corner even
+            // when the + and - buttons are hidden with a long press.
+            Box(modifier = Modifier.fillMaxWidth().height(38.dp)) {
                 if (showSpeed) {
                     MiniSpeedometer(
                         speedMps = live?.speedMps ?: 0f,
                         colors = colors,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.align(Alignment.CenterStart).size(38.dp)
                     )
                 }
-                if (showZoomButtons) {
-                    MapButton(symbol = "+", description = "Zoom in", colors = colors, compact = true, onClick = onZoomIn)
-                    MapButton(symbol = "−", description = "Zoom out", colors = colors, compact = true, onClick = onZoomOut)
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    if (showZoomButtons) {
+                        MapButton(symbol = "+", description = "Zoom in", colors = colors, compact = true, onClick = onZoomIn)
+                        MapButton(symbol = "−", description = "Zoom out", colors = colors, compact = true, onClick = onZoomOut)
+                    }
                 }
                 MapButton(
                     symbol = "◎",
                     description = "Re-center on my location",
                     colors = colors,
                     compact = true,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                     onClick = onRecenter,
                     onLongClick = { showZoomButtons = !showZoomButtons }
                 )
@@ -458,18 +500,6 @@ fun WatchScreen(
                 // No placeholder card in idle mode: the map stays clean.
                 else -> Unit
             }
-            Spacer(Modifier.height(2.dp))
-            val attribution = "© OpenStreetMap contributors"
-            Text(
-                text = attribution,
-                color = colors.muted.copy(alpha = 0.75f),
-                fontSize = 5.5.sp,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .background(colors.attributionBg, RoundedCornerShape(50))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            )
         }
     }
 }
@@ -635,11 +665,12 @@ private fun MapButton(
     description: String,
     colors: WatchPalette,
     compact: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
     val buttonSize = if (compact) 36.dp else 42.dp
-    val modifier = Modifier
+    val buttonModifier = modifier
         .size(buttonSize)
         .clip(CircleShape)
         .background(colors.buttonBg)
@@ -657,7 +688,7 @@ private fun MapButton(
                 Modifier.clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
             }
         )
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+    Box(modifier = buttonModifier, contentAlignment = Alignment.Center) {
         Text(
             text = symbol,
             color = colors.text,

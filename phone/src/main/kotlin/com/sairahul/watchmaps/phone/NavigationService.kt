@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -16,14 +15,13 @@ import androidx.core.content.ContextCompat
 /**
  * Keeps the phone side of navigation alive while the phone screen is off.
  *
- * It holds a partial wake lock (CPU stays awake) and a high-performance Wi-Fi lock, so the
- * phone keeps getting location fixes, keeps re-routing, and keeps sending turn-by-turn
- * directions to the watch. The phone screen itself still sleeps on the normal timer.
- * Started when a destination is set and stopped on arrival or cancel.
+ * Started only when live navigation starts and stopped on arrival or cancel. It holds a
+ * partial wake lock with a limited time (no Wi-Fi high-performance lock), so a lost service
+ * cannot drain the battery forever. The service also stops when the user swipes the app
+ * away from recents.
  */
 class NavigationService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -32,49 +30,43 @@ class NavigationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
-        acquireLocks()
+        acquireWakeLock()
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        releaseLocks()
+        releaseWakeLock()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     @Suppress("WakelockTimeout")
-    private fun acquireLocks() {
+    private fun acquireWakeLock() {
         try {
             if (wakeLock == null) {
                 val power = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "watchmaps:nav").apply {
                     setReferenceCounted(false)
-                    acquire()
+                    // Safety limit: the CPU can stay awake for at most 45 minutes.
+                    acquire(MAX_WAKE_MS)
                 }
+            } else if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(MAX_WAKE_MS)
             }
         } catch (_: Exception) {
             wakeLock = null
         }
-        try {
-            if (wifiLock == null) {
-                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                @Suppress("DEPRECATION")
-                wifiLock = wifi?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "watchmaps:nav-wifi")?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-            }
-        } catch (_: Exception) {
-            wifiLock = null
-        }
     }
 
-    private fun releaseLocks() {
+    private fun releaseWakeLock() {
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
-        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
-        wifiLock = null
     }
 
     private fun createChannel() {
@@ -109,8 +101,9 @@ class NavigationService : Service() {
     companion object {
         const val CHANNEL_ID = "watchmaps_nav"
         const val NOTIFICATION_ID = 4201
+        const val MAX_WAKE_MS = 45L * 60L * 1000L
 
-        /** Starts (or keeps) the foreground service. Call only when location permission is granted. */
+        /** Starts (or keeps) the foreground service. Call only when live navigation starts. */
         fun start(context: Context) {
             try {
                 ContextCompat.startForegroundService(

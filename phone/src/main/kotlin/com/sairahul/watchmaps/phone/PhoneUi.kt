@@ -62,7 +62,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -192,23 +191,34 @@ fun PhoneRoot(
     onOpenSettings: () -> Unit
 ) {
     val c = LocalPalette.current
-    val uriHandler = LocalUriHandler.current
     // Origin for a route when there is no GPS fix yet: wherever the user left the map.
     var mapCenter by remember { mutableStateOf(LatLon(20.0, 0.0)) }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
-        PhoneMap(
-            state = state,
-            onUserPanned = { center, zoom ->
-                mapCenter = center
-                onUserPanned(center, zoom)
-            },
-            onUserZoomed = { center, zoom ->
-                mapCenter = center
-                onUserZoomed(center, zoom)
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (state.mapStyleId == MapStyles.LOS_SANTOS.id && state.networkAvailable) {
+            // Default world: Waypoint Los Santos vector style over live OSM data.
+            PhoneVectorMap(
+                state = state,
+                onUserPanned = { center, zoom ->
+                    mapCenter = center
+                    onUserPanned(center, zoom)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            PhoneMap(
+                state = state,
+                onUserPanned = { center, zoom ->
+                    mapCenter = center
+                    onUserPanned(center, zoom)
+                },
+                onUserZoomed = { center, zoom ->
+                    mapCenter = center
+                    onUserZoomed(center, zoom)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Top: search bar, or the green turn-by-turn card while navigating.
         Column(
@@ -290,7 +300,6 @@ fun PhoneRoot(
                     Spacer(Modifier.height(8.dp))
                 }
             }
-            Attribution(state = state, onClick = { runCatching { uriHandler.openUri(Net.MAP_COPYRIGHT_URL) } })
         }
 
         if (state.showSearchSheet) {
@@ -439,21 +448,6 @@ private fun RoundMapButton(symbol: String, description: String, accent: Boolean,
             maxLines = 1
         )
     }
-}
-
-@Composable
-private fun Attribution(state: PhoneUiState, onClick: () -> Unit) {
-    val c = LocalPalette.current
-    val text = "© OpenStreetMap contributors"
-    Text(
-        text = text,
-        color = c.text,
-        fontSize = 10.sp,
-        modifier = Modifier
-            .background(c.scrim, RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
-    )
 }
 
 @Composable
@@ -911,7 +905,7 @@ private fun SearchSheet(
                 }
             }
             Text(
-                "Suggestions by Photon (OpenStreetMap data). Press Search on the keyboard for a wider search. Results are cached.",
+                "Map data © OpenStreetMap contributors · Suggestions by Photon (OpenStreetMap data). Press Search on the keyboard for a wider search. Results are cached.",
                 color = c.muted,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(top = 6.dp)

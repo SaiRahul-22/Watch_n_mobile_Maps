@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 data class WatchUiState(
     /** Last live state from the phone. Kept on screen when the link drops. */
@@ -35,7 +36,9 @@ data class WatchUiState(
     val zoom: Int = 16,
     val follow: Boolean = true,
     /** Decoded tiles in memory. Disk cache is separate and survives restarts. */
-    val tiles: Map<TileKey, Bitmap> = emptyMap()
+    val tiles: Map<TileKey, Bitmap> = emptyMap(),
+    /** Smoothed car heading for the map icon. */
+    val displayBearing: Float? = null
 )
 
 /**
@@ -60,6 +63,9 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     private var visible = false
     private var tickerJob: Job? = null
+    private var cameraJob: Job? = null
+    private var cameraTarget: LatLon? = null
+    private var headingTarget: Float? = null
 
     @Volatile
     private var lastPhoneSeenAtMs = 0L
@@ -106,6 +112,10 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         visible = false
         tickerJob?.cancel()
         tickerJob = null
+        cameraJob?.cancel()
+        cameraJob = null
+        cameraTarget = null
+        headingTarget = null
         bridge.stop()
         lan.stop()
         bt.stop()
@@ -115,6 +125,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     override fun onCleared() {
         tickerJob?.cancel()
+        cameraJob?.cancel()
         bridge.stop()
         lan.stop()
         bt.stop()
@@ -128,24 +139,33 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         if (hasRoute) TileMath.followCenter(point, zoom, CAR_OFFSET_PX) else point
 
     fun zoomIn() {
+        cameraJob?.cancel()
+        cameraTarget = null
         _ui.update { s ->
             val z = (s.zoom + 1).coerceAtMost(TileMath.MAX_ZOOM)
             val pos = s.state?.position
             val c = if (s.follow && pos != null) followTarget(pos, z, s.route != null || s.state?.routeVersion != 0) else s.center
+            cameraTarget = c
             s.copy(zoom = z, center = c)
         }
     }
 
     fun zoomOut() {
+        cameraJob?.cancel()
+        cameraTarget = null
         _ui.update { s ->
             val z = (s.zoom - 1).coerceAtLeast(TileMath.MIN_ZOOM)
             val pos = s.state?.position
             val c = if (s.follow && pos != null) followTarget(pos, z, s.route != null || s.state?.routeVersion != 0) else s.center
+            cameraTarget = c
             s.copy(zoom = z, center = c)
         }
     }
 
     fun onDrag(dx: Float, dy: Float) {
+        cameraJob?.cancel()
+        cameraJob = null
+        cameraTarget = null
         _ui.update {
             val moved = TileMath.panCenter(it.center, it.zoom, dx, dy)
             it.copy(center = moved, follow = false)
@@ -159,7 +179,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         if (pos != null) {
             val z = s.zoom.coerceAtLeast(PREVIEW_ZOOM)
             val hasRoute = s.route != null || s.state?.routeVersion != 0
-            _ui.update { it.copy(zoom = z, center = followTarget(pos, z, hasRoute), follow = true) }
+            val target = followTarget(pos, z, hasRoute)
+            cameraJob?.cancel()
+            cameraJob = null
+            cameraTarget = target
+            headingTarget = s.state?.bearingDegrees ?: headingTarget
+            _ui.update { it.copy(zoom = z, center = target, follow = true) }
             return
         }
         val target = s.route?.destination ?: s.route?.points?.firstOrNull() ?: return
@@ -311,19 +336,25 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             newRoute = null
         }
 
-        var center = old.center
         var follow = old.follow
         var zoom = old.zoom
-        if (started || (routeChanged && hasRoute)) {
+        val resetView = started || (routeChanged && hasRoute)
+        if (resetView) {
             // New route or a new journey: close north-up view that follows the car.
             follow = true
             zoom = PREVIEW_ZOOM
         }
-        if (follow && position != null) {
-            // Follow mode: always move the map with the car, also in route preview.
-            center = followTarget(position, zoom, hasRoute)
-        } else if (follow && started) {
-            center = destination ?: center
+        val target: LatLon? = when {
+            follow && position != null -> followTarget(position, zoom, hasRoute)
+            follow && started -> destination
+            else -> null
+        }
+        val bearing = state.bearingDegrees
+        if (target != null) {
+            cameraTarget = target
+            headingTarget = bearing ?: headingTarget
+        } else if (bearing != null) {
+            headingTarget = bearing
         }
 
         _ui.update {
@@ -331,10 +362,19 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 state = state,
                 route = newRoute,
                 phoneConnected = true,
-                center = center,
+                center = if (resetView && target != null) target else it.center,
                 follow = follow,
-                zoom = zoom
+                zoom = zoom,
+                displayBearing = if (resetView && bearing != null) bearing else it.displayBearing
             )
+        }
+        if (target != null && follow) {
+            if (resetView) {
+                cameraJob?.cancel()
+                cameraJob = null
+            } else {
+                startCameraLoop()
+            }
         }
         persistState(state)
         if (state.routeVersion == 0) {
@@ -355,22 +395,31 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             val route = RouteCodec.decode(bytes) ?: return@launch
             // The state message may arrive just after the channel; if so, the ticker asks again.
             if (route.version != version || _ui.value.state?.routeVersion != version) return@launch
+            var followTargetPoint: LatLon? = null
             _ui.update { s ->
                 val pos = s.state?.position ?: route.points.firstOrNull()
                 val hasRoute = s.state?.routeVersion != 0
                 val zoom = if (s.state?.navActive == true || s.state?.routeVersion != 0) maxOf(s.zoom, PREVIEW_ZOOM) else s.zoom
                 if (pos != null && s.follow) {
                     // North-up close view that follows the car, also in route preview.
+                    followTargetPoint = followTarget(pos, zoom, hasRoute)
                     s.copy(
                         route = route,
                         phoneConnected = true,
-                        center = followTarget(pos, zoom, hasRoute),
+                        center = followTargetPoint ?: s.center,
                         zoom = zoom,
-                        follow = true
+                        follow = true,
+                        displayBearing = s.state?.bearingDegrees ?: s.displayBearing
                     )
                 } else {
                     s.copy(route = route, phoneConnected = true)
                 }
+            }
+            followTargetPoint?.let { target ->
+                cameraTarget = target
+                headingTarget = _ui.value.state?.bearingDegrees ?: headingTarget
+                cameraJob?.cancel()
+                cameraJob = null
             }
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { routeFile.writeBytes(bytes) }
@@ -414,6 +463,62 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         onTileReceived(key, bytes, viaWear = false)
     }
 
+    // ---------------------------------------------------------------- smooth camera
+
+    /**
+     * Moves the watch map smoothly toward the latest position and heading. New fixes only
+     * change the target, so movement stays continuous without jumps or lag.
+     */
+    private fun startCameraLoop() {
+        if (!visible || cameraJob?.isActive == true) return
+        cameraJob = viewModelScope.launch {
+            while (isActive && visible) {
+                val s = _ui.value
+                if (!s.follow) break
+                val target = cameraTarget
+                val heading = headingTarget
+                var nextCenter = s.center
+                var nextBearing = s.displayBearing
+                var changed = false
+                if (target != null) {
+                    val dLat = target.lat - s.center.lat
+                    var dLon = target.lon - s.center.lon
+                    while (dLon > 180.0) dLon -= 360.0
+                    while (dLon < -180.0) dLon += 360.0
+                    if (abs(dLat) > 0.0000002 || abs(dLon) > 0.0000002) {
+                        nextCenter = LatLon(s.center.lat + dLat * FOLLOW_EASE, s.center.lon + dLon * FOLLOW_EASE)
+                        changed = true
+                    } else if (s.center.lat != target.lat || s.center.lon != target.lon) {
+                        nextCenter = target
+                        changed = true
+                    }
+                }
+                if (heading != null) {
+                    val current = s.displayBearing
+                    if (current == null) {
+                        nextBearing = heading
+                        changed = true
+                    } else {
+                        var dB = heading - current
+                        while (dB > 180f) dB -= 360f
+                        while (dB < -180f) dB += 360f
+                        if (abs(dB) > 0.5f) {
+                            nextBearing = ((current + dB * FOLLOW_EASE) % 360f + 360f) % 360f
+                            changed = true
+                        } else if (current != heading) {
+                            nextBearing = heading
+                            changed = true
+                        }
+                    }
+                }
+                if (!changed) break
+                _ui.update { it.copy(center = nextCenter, displayBearing = nextBearing) }
+                delay(16L)
+            }
+            cameraJob = null
+        }
+    }
+
     // ---------------------------------------------------------------- persistence
 
     private fun restore(): WatchUiState {
@@ -432,7 +537,14 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         }
         val center = restoredState?.position ?: route?.destination ?: LatLon(20.0, 0.0)
         val zoom = if (restoredState?.navActive == true || restoredState?.routeVersion != 0) PREVIEW_ZOOM else 16
-        return WatchUiState(state = restoredState, route = route, center = center, zoom = zoom, follow = true)
+        return WatchUiState(
+            state = restoredState,
+            route = route,
+            center = center,
+            zoom = zoom,
+            follow = true,
+            displayBearing = restoredState?.bearingDegrees
+        )
     }
 
     private fun persistState(state: LiveState) {
@@ -457,6 +569,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         const val PREVIEW_ZOOM = 17
         /** Screen pixels between the car and the center so the route ahead stays visible. */
         const val CAR_OFFSET_PX = 60f
+        /** Camera easing per 16 ms frame for smooth watch map movement. */
+        const val FOLLOW_EASE = 0.20f
         private const val KEY_STATE = "last_live_state"
     }
 }

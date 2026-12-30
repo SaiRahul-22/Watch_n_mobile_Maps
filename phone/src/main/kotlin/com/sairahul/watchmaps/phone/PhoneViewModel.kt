@@ -580,8 +580,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 message = null
             )
         }
-        // Keep GPS, the watch link and the foreground service alive while this route is set.
-        setSessionActive(true)
+        // Preview runs only while the phone UI is visible. Background service starts with navigation.
         sendStateAsync()
         planRoute(place, token, selectedMode)
     }
@@ -773,6 +772,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         routeRequestToken++
         rerouteInFlight = false
         lastRerouteAtMs = System.currentTimeMillis()
+        // Keep GPS, the watch link and the foreground service alive while driving.
+        setSessionActive(true)
         val progress = RouteProjector.progress(position, route)
         _ui.update {
             it.copy(

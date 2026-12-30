@@ -129,12 +129,12 @@ object MapStyles {
 
     /**
      * Dark map for the default style: inverts the light OSM tile colours and adds a
-     * blue-black tint. White ground becomes dark navy, black text becomes light.
+     * neutral charcoal tint like the Los Santos ground, and dark text becomes light.
      */
     private val LOS_SANTOS_DARK_MATRIX = floatArrayOf(
-        -0.90f, 0f, 0f, 0f, 235f,
-        0f, -0.90f, 0f, 0f, 240f,
-        0f, 0f, -0.88f, 0f, 252f,
+        -0.88f, 0f, 0f, 0f, 238f,
+        0f, -0.88f, 0f, 0f, 233f,
+        0f, 0f, -0.88f, 0f, 226f,
         0f, 0f, 0f, 1f, 0f
     )
 

@@ -25,9 +25,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.ui.collectAsStateWithLifecycle()
-            // Keep the watch screen on while a route is set (preview or navigating).
-            // The phone screen may sleep, but the watch stays awake until arrival or cancel.
-            val keepAwake = state.state?.let { it.routeVersion > 0 && !it.arrived } == true
+            // Keep the watch screen on only during live navigation, not in preview,
+            // so a set destination does not drain the watch battery.
+            val keepAwake = state.state?.let { it.navActive && !it.arrived } == true
             LaunchedEffect(keepAwake) {
                 if (keepAwake) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -42,7 +42,8 @@ class MainActivity : ComponentActivity() {
                     onZoomOut = viewModel::zoomOut,
                     onRecenter = viewModel::recenter,
                     onDrag = viewModel::onDrag,
-                    onVisibleTiles = viewModel::onVisibleTiles
+                    onVisibleTiles = viewModel::onVisibleTiles,
+                    onExit = { finish() }
                 )
             }
         }
