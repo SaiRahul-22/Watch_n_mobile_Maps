@@ -1,6 +1,5 @@
 package com.sairahul.watchmaps.phone
 
-import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.MinIntervalLimiter
 import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.TileCache
@@ -31,28 +30,19 @@ class TileStore(
     private val client: OkHttpClient,
     maxBytes: Long = 96L * 1024L * 1024L
 ) {
-    // One disk cache per tile server so dark and light tiles never mix.
-    private val caches = mapOf(
-        MapStyles.TILE_SOURCE_OSM to TileCache(File(cacheDir, MapStyles.TILE_SOURCE_OSM), maxBytes = maxBytes),
-        MapStyles.TILE_SOURCE_CARTO_DARK to TileCache(File(cacheDir, MapStyles.TILE_SOURCE_CARTO_DARK), maxBytes = maxBytes)
-    )
+    // One disk cache for the free OSM tiles. Map styles change the colours on the device.
+    private val cache = TileCache(File(cacheDir, "osm"), maxBytes = maxBytes)
     private val mutex = Mutex()
     private val limiter = MinIntervalLimiter(120L)
 
-    private fun cacheFor(source: String): TileCache = caches[source] ?: caches.getValue(MapStyles.TILE_SOURCE_OSM)
-
-    private fun urlFor(source: String): String =
-        if (source == MapStyles.TILE_SOURCE_CARTO_DARK) Net.TILE_CARTO_DARK_URL else Net.TILE_DARK_URL
-
-    /** Returns PNG/JPEG bytes for [key] from the tile server that matches [source]. */
-    suspend fun getTile(key: TileKey, source: String = MapStyles.TILE_SOURCE_OSM): ByteArray? = withContext(Dispatchers.IO) {
-        val cache = cacheFor(source)
+    /** Returns PNG/JPEG bytes for [key] from the OpenStreetMap tile server. */
+    suspend fun getTile(key: TileKey): ByteArray? = withContext(Dispatchers.IO) {
         cache.get(key)?.let { return@withContext it }
         mutex.withLock {
             cache.get(key)?.let { return@withLock it }
             val wait = limiter.reserveDelayMs()
             if (wait > 0) delay(wait)
-            val url = String.format(Locale.US, urlFor(source), key.z, key.x, key.y)
+            val url = String.format(Locale.US, Net.TILE_DARK_URL, key.z, key.x, key.y)
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", Net.USER_AGENT)
@@ -75,7 +65,7 @@ class TileStore(
         }
     }
 
-    suspend fun cachedTile(key: TileKey, source: String = MapStyles.TILE_SOURCE_OSM): ByteArray? = withContext(Dispatchers.IO) { cacheFor(source).get(key) }
+    suspend fun cachedTile(key: TileKey): ByteArray? = withContext(Dispatchers.IO) { cache.get(key) }
 
     /**
      * Sends tiles that are ALREADY in the phone cache along [route] to the watch.
@@ -87,11 +77,9 @@ class TileStore(
      */
     suspend fun sendCachedTilesAlongRoute(
         route: RouteData,
-        source: String = MapStyles.TILE_SOURCE_OSM,
         limit: Int = 160,
         send: suspend (TileKey, ByteArray) -> Boolean
     ): Int = withContext(Dispatchers.IO) {
-        val cache = cacheFor(source)
         val zooms = listOf(14, 15, 16, 17, 18)
         val keys = LinkedHashSet<TileKey>()
         var distanceSinceSample = 0.0

@@ -2,9 +2,10 @@ package com.sairahul.watchmaps.shared
 
 /**
  * Seven game map styles, based on the worlds of the Waypoint reference app.
- * The default style (Los Santos) uses clean dark CARTO raster tiles in dark mode and plain OSM
- * in light mode, like the Waypoint preview. The other styles change OSM tile colours with a
- * 4x5 colour matrix. Each style has its own route and car colour.
+ * All styles use free OpenStreetMap raster tiles (no API key). Each style changes the tile
+ * colours on the device with a 4x5 colour matrix. The default style (Los Santos) in dark mode
+ * turns the OSM tiles into a clean dark map; in light mode it shows plain OSM.
+ * Each style has its own route and car colour.
  */
 data class MapStyle(
     val id: String,
@@ -21,7 +22,7 @@ object MapStyles {
     val LOS_SANTOS = MapStyle(
         id = "los_santos",
         name = "Los Santos",
-        // Light olive city map.
+        // Plain light OSM in light mode; [LOS_SANTOS_DARK_MATRIX] is used in dark mode.
         matrix = floatArrayOf(
             1f, 0f, 0f, 0f, 0f,
             0f, 1f, 0f, 0f, 0f,
@@ -119,15 +120,30 @@ object MapStyles {
     /** The default style: clean dark Los Santos look with a red car icon. */
     val DEFAULT = LOS_SANTOS
 
-    const val TILE_SOURCE_OSM = "osm"
-    const val TILE_SOURCE_CARTO_DARK = "carto_dark"
+    private val IDENTITY_MATRIX = floatArrayOf(
+        1f, 0f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f, 0f,
+        0f, 0f, 1f, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    )
 
-    /** Tile server that matches the style: the default uses dark CARTO tiles in dark mode. */
-    fun tileSource(styleId: String?, dark: Boolean): String =
-        if (byId(styleId).id == LOS_SANTOS.id && dark) TILE_SOURCE_CARTO_DARK else TILE_SOURCE_OSM
+    /**
+     * Dark map for the default style: inverts the light OSM tile colours and adds a
+     * blue-black tint. White ground becomes dark navy, black text becomes light.
+     */
+    private val LOS_SANTOS_DARK_MATRIX = floatArrayOf(
+        -0.90f, 0f, 0f, 0f, 235f,
+        0f, -0.90f, 0f, 0f, 240f,
+        0f, 0f, -0.88f, 0f, 252f,
+        0f, 0f, 0f, 1f, 0f
+    )
 
-    /** True when the tile image is already in the final colours and needs no colour matrix. */
-    fun tileHasFinalColors(styleId: String?): Boolean = byId(styleId).id == LOS_SANTOS.id
+    /** Colour matrix that turns the OSM tile image into the final look of the style. */
+    fun tileMatrix(styleId: String?, dark: Boolean): FloatArray {
+        val style = byId(styleId)
+        if (style.id == LOS_SANTOS.id) return if (dark) LOS_SANTOS_DARK_MATRIX else IDENTITY_MATRIX
+        return style.matrix
+    }
 
     val ALL: List<MapStyle> = listOf(
         LOS_SANTOS, NIGHT_CITY, OLD_WEST, PIXEL,

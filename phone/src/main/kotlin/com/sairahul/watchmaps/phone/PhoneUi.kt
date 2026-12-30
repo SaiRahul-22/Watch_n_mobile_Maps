@@ -444,11 +444,7 @@ private fun RoundMapButton(symbol: String, description: String, accent: Boolean,
 @Composable
 private fun Attribution(state: PhoneUiState, onClick: () -> Unit) {
     val c = LocalPalette.current
-    val text = if (MapStyles.tileSource(state.mapStyleId, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) {
-        "© OpenStreetMap contributors · © CARTO"
-    } else {
-        "© OpenStreetMap contributors"
-    }
+    val text = "© OpenStreetMap contributors"
     Text(
         text = text,
         color = c.text,

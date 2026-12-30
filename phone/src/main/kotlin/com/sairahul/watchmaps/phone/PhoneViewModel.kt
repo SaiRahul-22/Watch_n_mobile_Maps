@@ -343,11 +343,12 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             NavStatus.IDLE, NavStatus.PREVIEW -> {
                 if (state.followUser) {
                     val showRoute = state.status == NavStatus.PREVIEW && state.route != null
-                    emitFocus(
-                        point,
-                        if (showRoute) 17.0 else if (state.mapZoom < 13.0) 16.0 else state.mapZoom,
-                        carAtBottom = showRoute
-                    )
+                    if (showRoute) {
+                        // Preview follow: move the map with the car, keep the close zoom.
+                        emitFocus(point, state.mapZoom, applyZoom = false, carAtBottom = true)
+                    } else {
+                        emitFocus(point, if (state.mapZoom < 13.0) 16.0 else state.mapZoom)
+                    }
                 }
                 sendStateAsync()
             }
@@ -1060,7 +1061,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val nodes = wear.connectedWatchNodes()
         if (nodes.isEmpty()) return
         val s = _ui.value
-        tileStore.sendCachedTilesAlongRoute(route, MapStyles.tileSource(s.mapStyleId, s.darkMode)) { key, bytes ->
+        tileStore.sendCachedTilesAlongRoute(route) { key, bytes ->
             if (!linkActive) return@sendCachedTilesAlongRoute false
             var any = false
             for (node in nodes) {
@@ -1108,10 +1109,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     override fun onTileRequest(nodeId: String, key: TileKey) {
         if (!linkActive) return
-        val s = _ui.value
-        val source = MapStyles.tileSource(s.mapStyleId, s.darkMode)
         viewModelScope.launch {
-            val bytes = tileStore.getTile(key, source) ?: return@launch
+            val bytes = tileStore.getTile(key) ?: return@launch
             if (linkActive) wear.sendTile(nodeId, key, bytes)
         }
     }
@@ -1144,10 +1143,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         return if (route.version == version) route else null
     }
 
-    override suspend fun lanTile(key: TileKey): ByteArray? {
-        val s = _ui.value
-        return tileStore.getTile(key, MapStyles.tileSource(s.mapStyleId, s.darkMode))
-    }
+    override suspend fun lanTile(key: TileKey): ByteArray? = tileStore.getTile(key)
 
     // ---------------------------------------------------------------- helpers
 

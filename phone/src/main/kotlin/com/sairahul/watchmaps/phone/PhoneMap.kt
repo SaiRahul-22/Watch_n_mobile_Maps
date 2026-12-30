@@ -58,7 +58,6 @@ private class OsmTileSource(name: String, private val urlTemplate: String) : Onl
 }
 
 private val osmSource = OsmTileSource("OSM-Standard", Net.TILE_LIGHT_URL)
-private val cartoDarkSource = OsmTileSource("CARTO-Dark", Net.TILE_CARTO_DARK_URL)
 
 /**
  * osmdroid MapView that also supports free 360-degree two-finger rotation in every mode.
@@ -111,11 +110,8 @@ class RotatingMapView(context: Context) : MapView(context) {
     }
 }
 
-private fun tileFilter(style: MapStyle, dark: Boolean): ColorMatrixColorFilter? {
-    // Los Santos uses ready-coloured dark tiles (or plain light OSM). No filter is needed.
-    if (MapStyles.tileHasFinalColors(style.id)) return null
-    return ColorMatrixColorFilter(ColorMatrix(style.matrix))
-}
+private fun tileFilter(style: MapStyle, dark: Boolean): ColorMatrixColorFilter =
+    ColorMatrixColorFilter(ColorMatrix(MapStyles.tileMatrix(style.id, dark)))
 
 /** Shifts the map center north so the car marker sits below the middle of the screen. */
 private fun centerWithCarOffset(map: MapView, point: GeoPoint): GeoPoint {
@@ -156,8 +152,7 @@ fun PhoneMap(
         factory = { ctx ->
             RotatingMapView(ctx).apply {
                 val initialStyle = MapStyles.byId(state.mapStyleId)
-                val initialSource = if (MapStyles.tileSource(initialStyle.id, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) cartoDarkSource else osmSource
-                setTileSource(initialSource)
+                setTileSource(osmSource)
                 mapOverlay.setColorFilter(tileFilter(initialStyle, state.darkMode))
                 setTilesScaledToDpi(true)
                 setMultiTouchControls(true)
@@ -165,7 +160,8 @@ fun PhoneMap(
                 // One world only: panning stops at the map edge, no repeated worlds.
                 overlayManager.tilesOverlay.setHorizontalWrapEnabled(false)
                 overlayManager.tilesOverlay.setVerticalWrapEnabled(false)
-                setScrollableAreaLimitDouble(BoundingBox(85.0, -180.0, -85.0, 180.0))
+                // BoundingBox(latNorth, lonEast, latSouth, lonWest): one world, no repeat.
+                setScrollableAreaLimitDouble(BoundingBox(85.0, 180.0, -85.0, -180.0))
                 minZoomLevel = 2.0
                 maxZoomLevel = 19.0
                 setUseDataConnection(true)
@@ -197,9 +193,8 @@ fun PhoneMap(
             map.setUseDataConnection(state.networkAvailable)
             val style = MapStyles.byId(state.mapStyleId)
 
-            val wantedSource = if (MapStyles.tileSource(style.id, state.darkMode) == MapStyles.TILE_SOURCE_CARTO_DARK) cartoDarkSource else osmSource
-            if (map.tileProvider.tileSource.name() != wantedSource.name()) {
-                map.setTileSource(wantedSource)
+            if (map.tileProvider.tileSource.name() != osmSource.name()) {
+                map.setTileSource(osmSource)
             }
             map.mapOverlay.setColorFilter(tileFilter(style, state.darkMode))
 

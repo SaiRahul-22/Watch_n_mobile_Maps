@@ -194,12 +194,7 @@ fun WatchScreen(
         Paint().apply {
             isAntiAlias = true
             isFilterBitmap = true
-            // Los Santos uses ready-coloured dark tiles (or plain light OSM). No filter.
-            colorFilter = if (MapStyles.tileHasFinalColors(mapStyle.id)) {
-                null
-            } else {
-                ColorMatrixColorFilter(ColorMatrix(mapStyle.matrix))
-            }
+            colorFilter = ColorMatrixColorFilter(ColorMatrix(MapStyles.tileMatrix(mapStyle.id, dark)))
         }
     }
     val gestureModifier = Modifier.pointerInput(Unit) {
@@ -449,10 +444,10 @@ fun WatchScreen(
                     colors = colors
                 )
                 route != null -> TripCard(
-                    timeText = formatDuration(route.durationSeconds),
-                    distanceText = formatDistance(route.distanceMeters),
+                    timeText = formatDuration(live?.etaSeconds ?: route.durationSeconds),
+                    distanceText = formatDistance(live?.distanceRemainingMeters ?: route.distanceMeters),
                     sub = buildString {
-                        val eta = clockTime(route.durationSeconds)
+                        val eta = clockTime(live?.etaSeconds ?: route.durationSeconds)
                         if (eta.isNotEmpty()) append("ETA $eta · ")
                         append(modeLabel(route.profile))
                         append(" · ")
@@ -464,11 +459,7 @@ fun WatchScreen(
                 else -> Unit
             }
             Spacer(Modifier.height(2.dp))
-            val attribution = if (MapStyles.tileSource(mapStyle.id, dark) == MapStyles.TILE_SOURCE_CARTO_DARK) {
-                "© OpenStreetMap contributors · © CARTO"
-            } else {
-                "© OpenStreetMap contributors"
-            }
+            val attribution = "© OpenStreetMap contributors"
             Text(
                 text = attribution,
                 color = colors.muted.copy(alpha = 0.75f),

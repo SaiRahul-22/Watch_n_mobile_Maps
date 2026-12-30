@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sairahul.watchmaps.shared.LatLon
 import com.sairahul.watchmaps.shared.LiveState
-import com.sairahul.watchmaps.shared.MapStyles
 import com.sairahul.watchmaps.shared.RouteCodec
 import com.sairahul.watchmaps.shared.RouteData
 import com.sairahul.watchmaps.shared.StateCodec
@@ -50,10 +49,7 @@ data class WatchUiState(
 class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallbacks, WatchLanCallbacks {
     private val prefs = app.getSharedPreferences("watchmaps_watch", Application.MODE_PRIVATE)
     private val routeFile = File(app.filesDir, "last_route.json")
-    private val tileCaches = mapOf(
-        MapStyles.TILE_SOURCE_OSM to TileCache(File(app.filesDir, "tiles_osm"), maxBytes = WATCH_CACHE_BYTES),
-        MapStyles.TILE_SOURCE_CARTO_DARK to TileCache(File(app.filesDir, "tiles_carto_dark"), maxBytes = WATCH_CACHE_BYTES)
-    )
+    private val tileCache = TileCache(File(app.filesDir, "tiles_osm"), maxBytes = WATCH_CACHE_BYTES)
 
     private val _ui = MutableStateFlow(restore())
     val ui: StateFlow<WatchUiState> = _ui.asStateFlow()
@@ -127,12 +123,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     // ---------------------------------------------------------------- camera
 
-    private fun sourceFor(state: LiveState?): String =
-        MapStyles.tileSource(state?.mapStyle, state?.darkMode ?: true)
-
-    private fun cacheFor(source: String): TileCache =
-        tileCaches[source] ?: tileCaches.getValue(MapStyles.TILE_SOURCE_OSM)
-
     /** Camera center for follow mode: the car sits a little below the center while a route is set. */
     private fun followTarget(point: LatLon, zoom: Int, hasRoute: Boolean): LatLon =
         if (hasRoute) TileMath.followCenter(point, zoom, CAR_OFFSET_PX) else point
@@ -190,7 +180,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val known = _ui.value.tiles
-            val cache = cacheFor(sourceFor(_ui.value.state))
+            val cache = tileCache
             val loaded = HashMap<TileKey, Bitmap>()
             val toRequest = ArrayList<TileKey>()
             for (key in unique) {
@@ -254,7 +244,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         viewModelScope.launch(Dispatchers.IO) {
             // A tile already on disk is never downloaded again. If the phone pre-sent a tile
             // the watch already has, keep the cached copy.
-            val cache = cacheFor(sourceFor(_ui.value.state))
+            val cache = tileCache
             val data = if (cache.contains(key)) {
                 cache.get(key) ?: bytes
             } else {
@@ -310,7 +300,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         }
         val started = state.navActive && old.state?.navActive != true
         val routeChanged = state.routeVersion != old.state?.routeVersion
-        val sourceChanged = sourceFor(state) != sourceFor(old.state)
         val position = state.position
         val destination = destinationOf(state)
         val hasRoute = state.routeVersion != 0
@@ -337,12 +326,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             center = destination ?: center
         }
 
-        // When the tile server changes (for example theme switch) old tiles are wrong.
-        val tiles = if (sourceChanged) emptyMap() else old.tiles
-        if (sourceChanged) {
-            synchronized(tileLock) { lastTileRequestAt.clear() }
-        }
-
         _ui.update {
             it.copy(
                 state = state,
@@ -350,11 +333,9 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                 phoneConnected = true,
                 center = center,
                 follow = follow,
-                zoom = zoom,
-                tiles = tiles
+                zoom = zoom
             )
         }
-        if (sourceChanged && lastVisibleKeys.isNotEmpty()) ensureTiles(lastVisibleKeys)
         persistState(state)
         if (state.routeVersion == 0) {
             deleteRouteFile()
