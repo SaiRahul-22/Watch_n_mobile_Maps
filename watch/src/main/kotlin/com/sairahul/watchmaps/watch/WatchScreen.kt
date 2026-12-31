@@ -39,8 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -51,9 +53,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
@@ -69,8 +73,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Colours for the dark and light watch themes. The phone theme is followed. */
 private data class WatchPalette(
@@ -85,7 +91,9 @@ private data class WatchPalette(
     val grey: Color,
     val amber: Color,
     val red: Color,
-    val greenCard: Color,
+    val glass: Color,
+    val glassBorder: Color,
+    val glassHighlight: Color,
     val buttonBg: Color,
     val buttonBorder: Color,
     val casing: Color,
@@ -105,7 +113,9 @@ private val DarkWatch = WatchPalette(
     grey = Color(0xFF9AA7B8),
     amber = Color(0xFFFFD54F),
     red = Color(0xFFFF8A80),
-    greenCard = Color(0xF2108F5E),
+    glass = Color(0x4D101828),
+    glassBorder = Color(0x8CFFFFFF),
+    glassHighlight = Color(0x26FFFFFF),
     buttonBg = Color(0x55111A2B),
     buttonBorder = Color(0x994FC3F7),
     casing = Color(0xCC000000),
@@ -125,7 +135,9 @@ private val LightWatch = WatchPalette(
     grey = Color(0xFF7A8796),
     amber = Color(0xFFB06000),
     red = Color(0xFFD93025),
-    greenCard = Color(0xF2108F5E),
+    glass = Color(0x4D0B1220),
+    glassBorder = Color(0x8CFFFFFF),
+    glassHighlight = Color(0x26FFFFFF),
     buttonBg = Color(0x88FFFFFF),
     buttonBorder = Color(0xAA1A73E8),
     casing = Color(0xCCFFFFFF),
@@ -139,18 +151,144 @@ private fun modeLabel(profile: String?): String = when (profile) {
     else -> "Walk"
 }
 
-private fun turnGlyph(type: String?, modifier: String?): String {
-    val m = modifier.orEmpty()
-    val t = type.orEmpty()
-    return when {
-        t == "arrive" -> "⚑"
-        t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> "↻"
-        m == "uturn" -> "↩"
-        m == "sharp left" || m == "left" -> "←"
-        m == "slight left" -> "↖"
-        m == "sharp right" || m == "right" -> "→"
-        m == "slight right" -> "↗"
-        else -> "↑"
+/**
+ * Turn arrow drawn on a small canvas. The shape follows the attached reference: a thick
+ * arrow with a bent stem for left/right turns, plus separate slight, sharp and U-turn arrows.
+ */
+@Composable
+private fun TurnArrow(type: String?, turnModifier: String?, color: Color, size: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val unit = minOf(w, h) / 24f
+        fun sx(v: Float) = v / 24f * w
+        fun sy(v: Float) = v / 24f * h
+        val stroke = Stroke(width = unit * 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun strokePath(path: Path) = drawPath(path, color, style = stroke)
+        fun head(tipX: Float, tipY: Float, dirX: Float, dirY: Float) {
+            val len = hypot(dirX.toDouble(), dirY.toDouble()).toFloat().coerceAtLeast(0.001f)
+            val ux = dirX / len
+            val uy = dirY / len
+            val baseX = tipX - ux * 6.4f
+            val baseY = tipY - uy * 6.4f
+            val nx = -uy
+            val ny = ux
+            val p = Path().apply {
+                moveTo(sx(tipX), sy(tipY))
+                lineTo(sx(baseX + nx * 4.4f), sy(baseY + ny * 4.4f))
+                lineTo(sx(baseX - nx * 4.4f), sy(baseY - ny * 4.4f))
+                close()
+            }
+            drawPath(p, color)
+        }
+        val t = type.orEmpty().lowercase()
+        val m = turnModifier.orEmpty().lowercase()
+        when {
+            t == "arrive" -> {
+                val pole = Path().apply {
+                    moveTo(sx(6.5f), sy(21.5f))
+                    lineTo(sx(6.5f), sy(4.5f))
+                }
+                strokePath(pole)
+                val flag = Path().apply {
+                    moveTo(sx(7.2f), sy(4.0f))
+                    lineTo(sx(19.0f), sy(7.2f))
+                    lineTo(sx(7.2f), sy(10.6f))
+                    close()
+                }
+                drawPath(flag, color)
+            }
+            t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> {
+                drawArc(
+                    color = color,
+                    startAngle = 40f,
+                    sweepAngle = 280f,
+                    useCenter = false,
+                    topLeft = Offset(sx(5.5f), sy(5.5f)),
+                    size = Size(sx(13f), sy(13f)),
+                    style = stroke
+                )
+                head(20.4f, 12.0f, 0.66f, 0.75f)
+            }
+            m == "uturn" -> {
+                val p = Path().apply {
+                    moveTo(sx(8f), sy(21.5f))
+                    lineTo(sx(8f), sy(11f))
+                    cubicTo(sx(8f), sy(4.5f), sx(16f), sy(4.5f), sx(16f), sy(11f))
+                    lineTo(sx(16f), sy(15.5f))
+                }
+                strokePath(p)
+                head(16f, 21.5f, 0f, 1f)
+            }
+            m == "slight right" -> {
+                val p = Path().apply {
+                    moveTo(sx(8f), sy(21.5f))
+                    lineTo(sx(8f), sy(14.5f))
+                    quadraticBezierTo(sx(8f), sy(10.5f), sx(12f), sy(8.8f))
+                    lineTo(sx(16.4f), sy(7.9f))
+                }
+                strokePath(p)
+                head(21.5f, 3.5f, 0.72f, -0.69f)
+            }
+            m == "slight left" -> {
+                val p = Path().apply {
+                    moveTo(sx(16f), sy(21.5f))
+                    lineTo(sx(16f), sy(14.5f))
+                    quadraticBezierTo(sx(16f), sy(10.5f), sx(12f), sy(8.8f))
+                    lineTo(sx(7.6f), sy(7.9f))
+                }
+                strokePath(p)
+                head(2.5f, 3.5f, -0.72f, -0.69f)
+            }
+            m == "sharp right" -> {
+                val p = Path().apply {
+                    moveTo(sx(7f), sy(21.5f))
+                    lineTo(sx(7f), sy(14.5f))
+                    quadraticBezierTo(sx(7f), sy(9.8f), sx(12f), sy(10.0f))
+                    lineTo(sx(16.0f), sy(10.2f))
+                }
+                strokePath(p)
+                head(21.5f, 13.5f, 0.86f, 0.51f)
+            }
+            m == "sharp left" -> {
+                val p = Path().apply {
+                    moveTo(sx(17f), sy(21.5f))
+                    lineTo(sx(17f), sy(14.5f))
+                    quadraticBezierTo(sx(17f), sy(9.8f), sx(12f), sy(10.0f))
+                    lineTo(sx(8.0f), sy(10.2f))
+                }
+                strokePath(p)
+                head(2.5f, 13.5f, -0.86f, 0.51f)
+            }
+            m == "left" -> {
+                val p = Path().apply {
+                    moveTo(sx(17.5f), sy(21.5f))
+                    lineTo(sx(17.5f), sy(13f))
+                    quadraticBezierTo(sx(17.5f), sy(7.5f), sx(12f), sy(7.5f))
+                    lineTo(sx(8f), sy(7.5f))
+                }
+                strokePath(p)
+                head(1.5f, 7.5f, -1f, 0f)
+            }
+            m == "right" -> {
+                val p = Path().apply {
+                    moveTo(sx(6.5f), sy(21.5f))
+                    lineTo(sx(6.5f), sy(13f))
+                    quadraticBezierTo(sx(6.5f), sy(7.5f), sx(12f), sy(7.5f))
+                    lineTo(sx(16f), sy(7.5f))
+                }
+                strokePath(p)
+                head(22.5f, 7.5f, 1f, 0f)
+            }
+            else -> {
+                val p = Path().apply {
+                    moveTo(sx(12f), sy(21.5f))
+                    lineTo(sx(12f), sy(9.5f))
+                }
+                strokePath(p)
+                head(12f, 2.5f, 0f, -1f)
+            }
+        }
     }
 }
 
@@ -188,17 +326,57 @@ fun WatchScreen(
     val colors = if (dark) DarkWatch else LightWatch
     val mapStyle = MapStyles.byId(state.state?.mapStyle)
 
-    val visible = remember(state.center, state.zoom, widthPx, heightPx) {
+    val liveForMap = state.state
+    val hasRouteForMap = state.route != null || liveForMap?.routeVersion != 0
+    val headingForMap = if (hasRouteForMap) normalizeBearing(state.displayBearing ?: liveForMap?.bearingDegrees ?: 0f) else 0f
+    val positionForPivot = liveForMap?.position
+    val pivotForMap = if (widthPx > 0 && heightPx > 0 && positionForPivot != null) {
+        val (px, py) = TileMath.latLonToScreen(positionForPivot, state.center, state.zoom, widthPx.toFloat(), heightPx.toFloat())
+        Offset(px, py)
+    } else {
+        Offset(widthPx / 2f, heightPx / 2f)
+    }
+    val visible = remember(state.center, state.zoom, widthPx, heightPx, headingForMap, pivotForMap.x, pivotForMap.y) {
         if (widthPx <= 0 || heightPx <= 0) {
             emptyList()
         } else {
-            // The heading-up map turns the tiles. Cover the full diagonal so no corner is empty.
-            val side = hypot(widthPx.toDouble(), heightPx.toDouble()).toFloat()
-            val shiftX = (widthPx - side) / 2f
-            val shiftY = (heightPx - side) / 2f
-            TileMath.visibleTiles(state.center, state.zoom, side, side).map { placement ->
-                placement.copy(left = placement.left + shiftX, top = placement.top + shiftY)
+            // The heading-up map turns the tiles around the car pivot (not the screen center).
+            // Turn the four screen corners back to map space and cover the whole box, so no
+            // corner or side stays black at any heading or car position.
+            val radians = Math.toRadians(headingForMap.toDouble())
+            val c = cos(radians).toFloat()
+            val s = sin(radians).toFloat()
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            val corners = listOf(
+                Pair(0f, 0f),
+                Pair(widthPx.toFloat(), 0f),
+                Pair(widthPx.toFloat(), heightPx.toFloat()),
+                Pair(0f, heightPx.toFloat())
+            )
+            for ((screenX, screenY) in corners) {
+                val dx = screenX - pivotForMap.x
+                val dy = screenY - pivotForMap.y
+                val mapX = pivotForMap.x + dx * c - dy * s
+                val mapY = pivotForMap.y + dx * s + dy * c
+                if (mapX < minX) minX = mapX
+                if (mapY < minY) minY = mapY
+                if (mapX > maxX) maxX = mapX
+                if (mapY > maxY) maxY = mapY
             }
+            val pad = 24f
+            TileMath.visibleTilesInScreenRect(
+                state.center,
+                state.zoom,
+                widthPx.toFloat(),
+                heightPx.toFloat(),
+                minX - pad,
+                minY - pad,
+                maxX + pad,
+                maxY + pad
+            )
         }
     }
     val visibleKeys = remember(visible) { visible.map { it.key } }
@@ -265,16 +443,10 @@ fun WatchScreen(
             val route = state.route
             val hasRoute = route != null || live?.routeVersion != 0
             // Heading-up while a destination is set: the travel direction points to the top.
-            val heading = if (hasRoute) normalizeBearing(state.displayBearing ?: live?.bearingDegrees ?: 0f) else 0f
+            val heading = headingForMap
             val position = live?.position
-            val pivot = if (position != null) {
-                val (px, py) = TileMath.latLonToScreen(position, state.center, state.zoom, size.width, size.height)
-                Offset(px, py)
-            } else {
-                Offset(size.width / 2f, size.height / 2f)
-            }
             // Rotate tiles, route and destination around the car, so the car stays in place.
-            rotate(degrees = -heading, pivot = pivot) {
+            rotate(degrees = -heading, pivot = pivotForMap) {
                 // 1. Cached tiles. Missing tiles stay as background; the phone is asked for them.
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
@@ -345,6 +517,46 @@ fun WatchScreen(
                         size = Size(14.dp.toPx(), 30.dp.toPx()),
                         cornerRadius = CornerRadius(5.dp.toPx())
                     )
+                    // Small front/back marks: white headlights at the front (top), red tail
+                    // lights at the back (bottom), and a tiny chevron on the bonnet.
+                    drawRoundRect(
+                        color = Color(0xFFFFF7CC),
+                        topLeft = Offset(ux - 6.dp.toPx(), uy - 14.6.dp.toPx()),
+                        size = Size(2.8.dp.toPx(), 1.8.dp.toPx()),
+                        cornerRadius = CornerRadius(0.9.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color(0xFFFFF7CC),
+                        topLeft = Offset(ux + 3.2.dp.toPx(), uy - 14.6.dp.toPx()),
+                        size = Size(2.8.dp.toPx(), 1.8.dp.toPx()),
+                        cornerRadius = CornerRadius(0.9.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color(0xFFFF5252),
+                        topLeft = Offset(ux - 6.dp.toPx(), uy + 12.8.dp.toPx()),
+                        size = Size(2.8.dp.toPx(), 1.8.dp.toPx()),
+                        cornerRadius = CornerRadius(0.9.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color(0xFFFF5252),
+                        topLeft = Offset(ux + 3.2.dp.toPx(), uy + 12.8.dp.toPx()),
+                        size = Size(2.8.dp.toPx(), 1.8.dp.toPx()),
+                        cornerRadius = CornerRadius(0.9.dp.toPx())
+                    )
+                    val chevronOuter = Path().apply {
+                        moveTo(ux, uy - 13.8.dp.toPx())
+                        lineTo(ux - 2.8.dp.toPx(), uy - 10.4.dp.toPx())
+                        lineTo(ux + 2.8.dp.toPx(), uy - 10.4.dp.toPx())
+                        close()
+                    }
+                    drawPath(chevronOuter, Color(0xCC000000))
+                    val chevronInner = Path().apply {
+                        moveTo(ux, uy - 12.8.dp.toPx())
+                        lineTo(ux - 1.6.dp.toPx(), uy - 10.9.dp.toPx())
+                        lineTo(ux + 1.6.dp.toPx(), uy - 10.9.dp.toPx())
+                        close()
+                    }
+                    drawPath(chevronInner, Color.White)
                     // Windscreen and roof
                     drawRoundRect(
                         color = Color(0xFF263238),
@@ -457,10 +669,9 @@ fun WatchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    // While a route is shown the center stays free for the car and route ahead.
-                    // Pinch still zooms and works in every mode.
-                    val routeActive = route != null || live?.routeVersion != 0
-                    if (showZoomButtons && !routeActive) {
+                    // The + and - buttons stay visible during a route too. A long press on the
+                    // location button hides or shows them at any time. Pinch zoom also works.
+                    if (showZoomButtons) {
                         MapButton(symbol = "+", description = "Zoom in", colors = colors, compact = true, onClick = onZoomIn)
                         MapButton(symbol = "−", description = "Zoom out", colors = colors, compact = true, onClick = onZoomOut)
                     }
@@ -602,34 +813,38 @@ private fun MiniSpeedometer(speedMps: Float, colors: WatchPalette, modifier: Mod
     }
 }
 
-/** Compact green turn card: distance, arrow, turn text and "Then ..." line. */
+/** Crystal-glass turn card: distance, drawn turn arrow, turn text and "Then ..." line. */
 @Composable
 private fun NextTurnCard(live: LiveState, routeMissing: Boolean, colors: WatchPalette, modifier: Modifier = Modifier) {
+    // Text shadow keeps the white text clear over the translucent glass.
+    val textShadow = TextStyle(shadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 1f), blurRadius = 5f))
     Column(
         modifier = modifier
-            .background(colors.greenCard, RoundedCornerShape(12.dp))
-            .border(1.dp, colors.green.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .background(
+                Brush.verticalGradient(listOf(colors.glassHighlight, colors.glass, colors.glass, colors.glassHighlight)),
+                RoundedCornerShape(12.dp)
+            )
+            .border(1.dp, colors.glassBorder, RoundedCornerShape(12.dp))
             .padding(horizontal = 7.dp, vertical = 6.dp)
     ) {
         live.nextTurnDistanceMeters?.let { distance ->
             Text(
                 text = "in ${formatDistance(distance)}",
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.9f),
                 fontSize = 8.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                style = textShadow
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = turnGlyph(live.nextTurnType, live.nextTurnModifier),
+            TurnArrow(
+                type = live.nextTurnType,
+                turnModifier = live.nextTurnModifier,
                 color = Color.White,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.width(22.dp)
+                size = 25.dp
             )
-            Spacer(Modifier.width(3.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = live.nextTurnText ?: "Follow the route",
                 color = Color.White,
@@ -637,24 +852,44 @@ private fun NextTurnCard(live: LiveState, routeMissing: Boolean, colors: WatchPa
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                style = textShadow
             )
         }
         live.thenTurnText?.let { then ->
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = "Then ${turnGlyph(null, live.thenTurnModifier)} $then",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 7.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Then",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 7.5.sp,
+                    maxLines = 1,
+                    style = textShadow
+                )
+                Spacer(Modifier.width(4.dp))
+                TurnArrow(
+                    type = null,
+                    turnModifier = live.thenTurnModifier,
+                    color = Color.White,
+                    size = 11.dp
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = then,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 7.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    style = textShadow
+                )
+            }
         }
         live.message?.let { note ->
-            Text(note, color = colors.amber, fontSize = 7.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(note, color = colors.amber, fontSize = 7.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = textShadow)
         }
         if (routeMissing) {
-            Text("Loading route...", color = Color.White.copy(alpha = 0.8f), fontSize = 7.5.sp, maxLines = 1)
+            Text("Loading route...", color = Color.White.copy(alpha = 0.85f), fontSize = 7.5.sp, maxLines = 1, style = textShadow)
         }
     }
 }

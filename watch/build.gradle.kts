@@ -17,8 +17,8 @@ android {
         applicationId = "com.sairahul.watchmaps"
         minSdk = 25
         targetSdk = 28
-        versionCode = 11
-        versionName = "1.7.2"
+        versionCode = 12
+        versionName = "1.7.3"
     }
 
     signingConfigs {

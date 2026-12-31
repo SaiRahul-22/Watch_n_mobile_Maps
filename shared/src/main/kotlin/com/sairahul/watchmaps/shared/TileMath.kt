@@ -115,18 +115,39 @@ object TileMath {
      * Tiles that intersect the screen for the given center and integer zoom.
      * The returned left/top already include wrapping around the antimeridian.
      */
-    fun visibleTiles(center: LatLon, zoom: Int, widthPx: Float, heightPx: Float): List<TilePlacement> {
-        if (widthPx <= 0f || heightPx <= 0f) return emptyList()
+    fun visibleTiles(center: LatLon, zoom: Int, widthPx: Float, heightPx: Float): List<TilePlacement> =
+        visibleTilesInScreenRect(center, zoom, widthPx, heightPx, 0f, 0f, widthPx, heightPx)
+
+    /**
+     * Tiles that intersect a rectangle [minX]..[maxX], [minY]..[maxY] of the screen.
+     * The screen is [widthPx] x [heightPx] with the map center at its middle. Use this for a
+     * rotated (heading-up) map: pass the box that covers the turned viewport corners.
+     */
+    fun visibleTilesInScreenRect(
+        center: LatLon,
+        zoom: Int,
+        widthPx: Float,
+        heightPx: Float,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float
+    ): List<TilePlacement> {
+        if (widthPx <= 0f || heightPx <= 0f || maxX <= minX || maxY <= minY) return emptyList()
         val z = zoom.coerceIn(0, TileKey.MAX_ZOOM)
         val n = 1 shl z
         val centerX = lonToWorldX(center.lon, z)
         val centerY = latToWorldY(center.lat, z)
-        val left = centerX - widthPx / 2.0
-        val top = centerY - heightPx / 2.0
+        val originLeft = centerX - widthPx / 2.0
+        val originTop = centerY - heightPx / 2.0
+        val left = originLeft + minX
+        val top = originTop + minY
+        val right = originLeft + maxX
+        val bottom = originTop + maxY
         val minTx = floor(left / TILE_SIZE).toInt()
-        val maxTx = floor((left + widthPx - 0.001) / TILE_SIZE).toInt()
+        val maxTx = floor((right - 0.001) / TILE_SIZE).toInt()
         val minTy = floor(top / TILE_SIZE).toInt()
-        val maxTy = floor((top + heightPx - 0.001) / TILE_SIZE).toInt()
+        val maxTy = floor((bottom - 0.001) / TILE_SIZE).toInt()
         val result = ArrayList<TilePlacement>()
         // One world only: tiles outside the world are not wrapped to the other side.
         for (ty in minTy..maxTy) {
@@ -135,8 +156,8 @@ object TileMath {
                 if (tx !in 0 until n) continue
                 result += TilePlacement(
                     key = TileKey(z, tx, ty),
-                    left = (tx * TILE_SIZE - left).toFloat(),
-                    top = (ty * TILE_SIZE - top).toFloat(),
+                    left = (tx * TILE_SIZE - originLeft).toFloat(),
+                    top = (ty * TILE_SIZE - originTop).toFloat(),
                     sizePx = TILE_SIZE.toFloat()
                 )
             }

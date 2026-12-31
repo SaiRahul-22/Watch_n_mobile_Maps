@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 enum class NavStatus { IDLE, PREVIEW, NAVIGATING, ARRIVED }
 
@@ -90,7 +91,17 @@ data class PhoneUiState(
     val isSearching: Boolean = false,
     val searchError: String? = null,
     val recentPlaces: List<SearchResult> = emptyList(),
-    val savedPlaces: List<SearchResult> = emptyList()
+    val savedPlaces: List<SearchResult> = emptyList(),
+    /** Long-pressed map point waiting for a name. */
+    val pinPoint: LatLon? = null,
+    val showPinDialog: Boolean = false,
+    val pinName: String = "",
+    /** Google Maps link -> coordinates converter (phone only). */
+    val showLinkConverter: Boolean = false,
+    val linkInput: String = "",
+    val linkCoords: String? = null,
+    val linkError: String? = null,
+    val linkBusy: Boolean = false
 ) {
     val isNavigating: Boolean get() = status == NavStatus.NAVIGATING
     val hasRoutePanel: Boolean get() = destination != null || status != NavStatus.IDLE || routingInProgress
@@ -151,6 +162,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
     private var focusCounter = 0L
     private var searchToken = 0
     private var suggestionJob: Job? = null
+    private var linkJob: Job? = null
+    private var linkToken = 0
     private var routeVersionCounter = prefs.getInt(KEY_ROUTE_VERSION, 0)
 
     // ---------------------------------------------------------------- lifecycle
@@ -228,6 +241,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     override fun onCleared() {
         suggestionJob?.cancel()
+        linkJob?.cancel()
         sessionActive = false
         NavigationService.stop(getApplication())
         stopLink()
@@ -561,6 +575,119 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
         val updated = (listOf(place) + _ui.value.recentPlaces.filter { it.id != place.id }).take(MAX_RECENT)
         prefs.edit().putString(KEY_RECENT, SearchResult.listToJson(updated)).apply()
         _ui.update { it.copy(recentPlaces = updated) }
+    }
+
+    // ---------------------------------------------------------------- named map pin
+
+    /** Long press on the map: ask for a name before saving the point. */
+    fun onMapLongPress(point: LatLon) {
+        if (!point.isValid) return
+        _ui.update { it.copy(pinPoint = point, showPinDialog = true, pinName = "") }
+    }
+
+    fun onPinNameChanged(name: String) {
+        _ui.update { it.copy(pinName = name) }
+    }
+
+    fun dismissPinDialog() {
+        _ui.update { it.copy(showPinDialog = false, pinPoint = null, pinName = "") }
+    }
+
+    /** Saves the long-pressed point with the given name in both Recent and Saved. */
+    fun savePin() {
+        val state = _ui.value
+        val point = state.pinPoint ?: return
+        val coords = GoogleMapsLink.format(point)
+        val name = state.pinName.trim().ifBlank { coords }
+        val id = "pin:" + String.format(Locale.US, "%.6f,%.6f", point.lat, point.lon)
+        val place = SearchResult(id = id, name = name, displayName = coords, lat = point.lat, lon = point.lon)
+        addRecent(place)
+        val saved = _ui.value.savedPlaces
+        val updatedSaved = (listOf(place) + saved.filter { it.id != place.id }).take(MAX_SAVED)
+        prefs.edit().putString(KEY_SAVED, SearchResult.listToJson(updatedSaved)).apply()
+        _ui.update {
+            it.copy(
+                savedPlaces = updatedSaved,
+                pinPoint = null,
+                showPinDialog = false,
+                pinName = "",
+                message = "Saved \"$name\" at $coords"
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- Google Maps link converter
+
+    fun openLinkConverter() {
+        linkJob?.cancel()
+        linkToken++
+        _ui.update {
+            it.copy(
+                showLinkConverter = true,
+                linkInput = "",
+                linkCoords = null,
+                linkError = null,
+                linkBusy = false
+            )
+        }
+    }
+
+    fun closeLinkConverter() {
+        linkJob?.cancel()
+        linkJob = null
+        linkToken++
+        _ui.update { it.copy(showLinkConverter = false, linkBusy = false) }
+    }
+
+    /** Reads coordinates at once for a full link, or follows a short link after a short pause. */
+    fun onLinkInputChanged(text: String) {
+        val token = ++linkToken
+        linkJob?.cancel()
+        linkJob = null
+        val trimmed = text.trim()
+        _ui.update { it.copy(linkInput = text, linkCoords = null, linkError = null, linkBusy = false) }
+        if (trimmed.isEmpty()) return
+        GoogleMapsLink.parse(trimmed)?.let { point ->
+            _ui.update { if (token == linkToken) it.copy(linkCoords = GoogleMapsLink.format(point)) else it }
+            return
+        }
+        if (!GoogleMapsLink.looksLikeLink(trimmed)) {
+            _ui.update { if (token == linkToken) it.copy(linkError = "Paste a Google Maps link here.") else it }
+            return
+        }
+        linkJob = viewModelScope.launch {
+            delay(350L)
+            if (token != linkToken) return@launch
+            if (!_ui.value.networkAvailable) {
+                _ui.update {
+                    if (token == linkToken) {
+                        it.copy(linkError = "No internet. A short link needs a connection. Paste the full link from Google Maps.")
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+            _ui.update { if (token == linkToken) it.copy(linkBusy = true, linkError = null) else it }
+            val result = GoogleMapsLink.resolve(http, trimmed)
+            if (token != linkToken) return@launch
+            result.fold(
+                onSuccess = { point ->
+                    _ui.update {
+                        if (token == linkToken) it.copy(linkBusy = false, linkCoords = GoogleMapsLink.format(point), linkError = null) else it
+                    }
+                },
+                onFailure = { error ->
+                    _ui.update {
+                        if (token == linkToken) {
+                            it.copy(linkBusy = false, linkCoords = null, linkError = error.message ?: "Could not read coordinates from this link.")
+                        } else {
+                            it
+                        }
+                    }
+                }
+            )
+        }
     }
 
     // ---------------------------------------------------------------- routes

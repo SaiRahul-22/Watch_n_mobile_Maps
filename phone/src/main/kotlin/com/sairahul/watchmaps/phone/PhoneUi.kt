@@ -1,5 +1,6 @@
 package com.sairahul.watchmaps.phone
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,11 +62,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sairahul.watchmaps.shared.LatLon
@@ -76,6 +86,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
 /** Colours for the dark and light themes. */
 internal data class Palette(
@@ -182,6 +193,13 @@ fun PhoneRoot(
     onSelectMode: (TravelMode) -> Unit,
     onUserPanned: (LatLon, Double) -> Unit,
     onUserZoomed: (LatLon, Double) -> Unit,
+    onMapLongPress: (LatLon) -> Unit,
+    onPinNameChange: (String) -> Unit,
+    onPinSave: () -> Unit,
+    onPinDismiss: () -> Unit,
+    onOpenLinkConverter: () -> Unit,
+    onCloseLinkConverter: () -> Unit,
+    onLinkInputChange: (String) -> Unit,
     onStartNavigation: () -> Unit,
     onStopNavigation: () -> Unit,
     onRetryRoute: (LatLon?) -> Unit,
@@ -205,6 +223,7 @@ fun PhoneRoot(
                 mapCenter = center
                 onUserZoomed(center, zoom)
             },
+            onMapLongPress = onMapLongPress,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -249,6 +268,12 @@ fun PhoneRoot(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (!state.isNavigating) {
+                RoundMapButton(
+                    symbol = "🔗",
+                    description = "Convert a Google Maps link to latitude and longitude",
+                    accent = false,
+                    onClick = onOpenLinkConverter
+                )
                 RoundMapButton(
                     symbol = if (state.darkMode) "☀" else "☾",
                     description = if (state.darkMode) "Switch to light mode" else "Switch to dark mode",
@@ -315,6 +340,21 @@ fun PhoneRoot(
             onAllow = onPermissionAllow,
             onDismiss = onPermissionDismiss,
             onOpenSettings = onOpenSettings
+        )
+    }
+    if (state.showPinDialog && state.pinPoint != null) {
+        PinNameDialog(
+            state = state,
+            onNameChange = onPinNameChange,
+            onSave = onPinSave,
+            onDismiss = onPinDismiss
+        )
+    }
+    if (state.showLinkConverter) {
+        LinkConverterDialog(
+            state = state,
+            onInputChange = onLinkInputChange,
+            onClose = onCloseLinkConverter
         )
     }
 }
@@ -466,18 +506,144 @@ private fun modeGlyph(mode: TravelMode): String = when (mode) {
     TravelMode.FOOT -> "🚶"
 }
 
-private fun turnGlyph(type: String?, modifier: String?): String {
-    val m = modifier.orEmpty()
-    val t = type.orEmpty()
-    return when {
-        t == "arrive" -> "⚑"
-        t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> "↻"
-        m == "uturn" -> "↩"
-        m == "sharp left" || m == "left" -> "←"
-        m == "slight left" -> "↖"
-        m == "sharp right" || m == "right" -> "→"
-        m == "slight right" -> "↗"
-        else -> "↑"
+/**
+ * Turn arrow drawn on a small canvas. The shape follows the attached reference: a thick
+ * arrow with a bent stem for left/right turns, plus separate slight, sharp and U-turn arrows.
+ */
+@Composable
+private fun TurnArrow(type: String?, turnModifier: String?, color: Color, size: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val unit = minOf(w, h) / 24f
+        fun sx(v: Float) = v / 24f * w
+        fun sy(v: Float) = v / 24f * h
+        val stroke = Stroke(width = unit * 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun strokePath(path: Path) = drawPath(path, color, style = stroke)
+        fun head(tipX: Float, tipY: Float, dirX: Float, dirY: Float) {
+            val len = hypot(dirX.toDouble(), dirY.toDouble()).toFloat().coerceAtLeast(0.001f)
+            val ux = dirX / len
+            val uy = dirY / len
+            val baseX = tipX - ux * 6.4f
+            val baseY = tipY - uy * 6.4f
+            val nx = -uy
+            val ny = ux
+            val p = Path().apply {
+                moveTo(sx(tipX), sy(tipY))
+                lineTo(sx(baseX + nx * 4.4f), sy(baseY + ny * 4.4f))
+                lineTo(sx(baseX - nx * 4.4f), sy(baseY - ny * 4.4f))
+                close()
+            }
+            drawPath(p, color)
+        }
+        val t = type.orEmpty().lowercase()
+        val m = turnModifier.orEmpty().lowercase()
+        when {
+            t == "arrive" -> {
+                val pole = Path().apply {
+                    moveTo(sx(6.5f), sy(21.5f))
+                    lineTo(sx(6.5f), sy(4.5f))
+                }
+                strokePath(pole)
+                val flag = Path().apply {
+                    moveTo(sx(7.2f), sy(4.0f))
+                    lineTo(sx(19.0f), sy(7.2f))
+                    lineTo(sx(7.2f), sy(10.6f))
+                    close()
+                }
+                drawPath(flag, color)
+            }
+            t == "roundabout" || t == "rotary" || t == "exit roundabout" || t == "exit rotary" -> {
+                drawArc(
+                    color = color,
+                    startAngle = 40f,
+                    sweepAngle = 280f,
+                    useCenter = false,
+                    topLeft = Offset(sx(5.5f), sy(5.5f)),
+                    size = Size(sx(13f), sy(13f)),
+                    style = stroke
+                )
+                head(20.4f, 12.0f, 0.66f, 0.75f)
+            }
+            m == "uturn" -> {
+                val p = Path().apply {
+                    moveTo(sx(8f), sy(21.5f))
+                    lineTo(sx(8f), sy(11f))
+                    cubicTo(sx(8f), sy(4.5f), sx(16f), sy(4.5f), sx(16f), sy(11f))
+                    lineTo(sx(16f), sy(15.5f))
+                }
+                strokePath(p)
+                head(16f, 21.5f, 0f, 1f)
+            }
+            m == "slight right" -> {
+                val p = Path().apply {
+                    moveTo(sx(8f), sy(21.5f))
+                    lineTo(sx(8f), sy(14.5f))
+                    quadraticBezierTo(sx(8f), sy(10.5f), sx(12f), sy(8.8f))
+                    lineTo(sx(16.4f), sy(7.9f))
+                }
+                strokePath(p)
+                head(21.5f, 3.5f, 0.72f, -0.69f)
+            }
+            m == "slight left" -> {
+                val p = Path().apply {
+                    moveTo(sx(16f), sy(21.5f))
+                    lineTo(sx(16f), sy(14.5f))
+                    quadraticBezierTo(sx(16f), sy(10.5f), sx(12f), sy(8.8f))
+                    lineTo(sx(7.6f), sy(7.9f))
+                }
+                strokePath(p)
+                head(2.5f, 3.5f, -0.72f, -0.69f)
+            }
+            m == "sharp right" -> {
+                val p = Path().apply {
+                    moveTo(sx(7f), sy(21.5f))
+                    lineTo(sx(7f), sy(14.5f))
+                    quadraticBezierTo(sx(7f), sy(9.8f), sx(12f), sy(10.0f))
+                    lineTo(sx(16.0f), sy(10.2f))
+                }
+                strokePath(p)
+                head(21.5f, 13.5f, 0.86f, 0.51f)
+            }
+            m == "sharp left" -> {
+                val p = Path().apply {
+                    moveTo(sx(17f), sy(21.5f))
+                    lineTo(sx(17f), sy(14.5f))
+                    quadraticBezierTo(sx(17f), sy(9.8f), sx(12f), sy(10.0f))
+                    lineTo(sx(8.0f), sy(10.2f))
+                }
+                strokePath(p)
+                head(2.5f, 13.5f, -0.86f, 0.51f)
+            }
+            m == "left" -> {
+                val p = Path().apply {
+                    moveTo(sx(17.5f), sy(21.5f))
+                    lineTo(sx(17.5f), sy(13f))
+                    quadraticBezierTo(sx(17.5f), sy(7.5f), sx(12f), sy(7.5f))
+                    lineTo(sx(8f), sy(7.5f))
+                }
+                strokePath(p)
+                head(1.5f, 7.5f, -1f, 0f)
+            }
+            m == "right" -> {
+                val p = Path().apply {
+                    moveTo(sx(6.5f), sy(21.5f))
+                    lineTo(sx(6.5f), sy(13f))
+                    quadraticBezierTo(sx(6.5f), sy(7.5f), sx(12f), sy(7.5f))
+                    lineTo(sx(16f), sy(7.5f))
+                }
+                strokePath(p)
+                head(22.5f, 7.5f, 1f, 0f)
+            }
+            else -> {
+                val p = Path().apply {
+                    moveTo(sx(12f), sy(21.5f))
+                    lineTo(sx(12f), sy(9.5f))
+                }
+                strokePath(p)
+                head(12f, 2.5f, 0f, -1f)
+            }
+        }
     }
 }
 
@@ -666,15 +832,13 @@ private fun NavTopCard(state: PhoneUiState) {
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = turnGlyph(state.nextTurnType, state.nextTurnModifier),
+                TurnArrow(
+                    type = state.nextTurnType,
+                    turnModifier = state.nextTurnModifier,
                     color = Color.White,
-                    fontSize = 38.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.width(52.dp)
+                    size = 40.dp
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     state.nextTurnDistanceMeters?.let { distance ->
                         Text(
@@ -699,13 +863,21 @@ private fun NavTopCard(state: PhoneUiState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Then", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.width(8.dp))
+                    TurnArrow(
+                        type = null,
+                        turnModifier = state.thenTurnModifier,
+                        color = Color.White,
+                        size = 16.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        "${turnGlyph(null, state.thenTurnModifier)}  $then",
+                        then,
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -858,7 +1030,7 @@ private fun SearchSheet(
                     if (state.savedPlaces.isEmpty() && state.recentPlaces.isEmpty()) {
                         item(key = "empty-hint") {
                             Text(
-                                "Search for a place by name, address or pasted latitude,longitude (for example 17.3616, 78.4747). Suggestions appear as you type and small spelling mistakes are matched. Results come from OpenStreetMap and are cached on this phone.",
+                                "Search for a place by name, address or pasted latitude,longitude (for example 17.3616, 78.4747). Long press the map to name a point and save it in Recent and Saved. Use the 🔗 button to turn a Google Maps link into coordinates. Results come from OpenStreetMap and are cached on this phone.",
                                 color = c.muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 14.dp)
@@ -932,15 +1104,154 @@ private fun PlaceRow(
         Icon(Icons.Default.Place, contentDescription = null, tint = c.muted, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(place.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (place.displayName.isNotBlank() && place.displayName != place.name) {
-                Text(place.displayName, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // A named map pin shows its coordinates first, with the given name below them.
+            val isPin = place.id.startsWith("pin:")
+            val title = if (isPin) place.displayName else place.name
+            val subtitle = if (isPin) place.name else place.displayName
+            Text(title, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank() && subtitle != title) {
+                Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         TextButton(onClick = onToggleSaved, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
             Text(if (saved) "★" else "☆", color = c.amber, fontSize = 24.sp)
         }
     }
+}
+
+@Composable
+private fun PinNameDialog(
+    state: PhoneUiState,
+    onNameChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val c = LocalPalette.current
+    val point = state.pinPoint ?: return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        titleContentColor = c.text,
+        textContentColor = c.text,
+        title = { Text("Name this place") },
+        text = {
+            Column {
+                Text(
+                    "Latitude, longitude: ${GoogleMapsLink.format(point)}",
+                    color = c.muted,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = state.pinName,
+                    onValueChange = onNameChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("For example: Home, Gym, Friend's house") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSave() }),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "The point is saved in Recent and Saved. The name shows below its coordinates.",
+                    color = c.muted,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onSave) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun LinkConverterDialog(
+    state: PhoneUiState,
+    onInputChange: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val c = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(state.linkCoords) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = c.surface,
+        titleContentColor = c.text,
+        textContentColor = c.text,
+        title = { Text("Google Maps link to coordinates") },
+        text = {
+            Column {
+                Text(
+                    "Paste a Google Maps link. The latitude and longitude appear below. Tap them to copy, then paste them in Search.",
+                    color = c.muted,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = state.linkInput,
+                    onValueChange = onInputChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                    maxLines = 4,
+                    placeholder = { Text("https://maps.app.goo.gl/...") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                if (state.linkBusy) {
+                    Row(
+                        modifier = Modifier.padding(top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reading link...", color = c.text, fontSize = 13.sp)
+                    }
+                }
+                state.linkError?.let {
+                    Text(it, color = c.red, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+                state.linkCoords?.let { coords ->
+                    Spacer(Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.surfaceHigh)
+                            .border(1.dp, c.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .clickable(onClickLabel = "Copy coordinates") {
+                                clipboard.setText(AnnotatedString(coords))
+                                copied = true
+                            }
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            coords,
+                            color = c.text,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (copied) "Copied. Paste it in the search bar." else "Tap to copy",
+                            color = if (copied) c.green else c.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("Close") }
+        }
+    )
 }
 
 @Composable
