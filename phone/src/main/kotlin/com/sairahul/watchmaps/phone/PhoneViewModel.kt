@@ -38,7 +38,11 @@ data class FocusRequest(
     /** Reset the map to north-up (used when the user taps the location button). */
     val resetNorth: Boolean = false,
     /** Place the car below the screen center so the route and next turns stay visible. */
-    val carAtBottom: Boolean = false
+    val carAtBottom: Boolean = false,
+    /** Turn the map heading-up so the travel direction points to the top of the screen. */
+    val headingUp: Boolean = false,
+    /** Travel bearing in degrees for heading-up rotation. 0 = north. */
+    val bearing: Float? = null
 )
 
 data class PhoneUiState(
@@ -344,8 +348,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 if (state.followUser) {
                     val showRoute = state.status == NavStatus.PREVIEW && state.route != null
                     if (showRoute) {
-                        // Preview follow: move the map with the car, keep the close zoom.
-                        emitFocus(point, state.mapZoom, applyZoom = false, carAtBottom = true)
+                        // Preview follow: heading-up with the car at the bottom, route ahead on top.
+                        val heading = routeTravelBearing(point, state.route) ?: state.userBearing
+                        emitFocus(
+                            point,
+                            state.mapZoom,
+                            applyZoom = false,
+                            carAtBottom = true,
+                            headingUp = heading != null,
+                            bearing = heading
+                        )
                     } else {
                         emitFocus(point, if (state.mapZoom < 13.0) 16.0 else state.mapZoom)
                     }
@@ -369,7 +381,16 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 state.status == NavStatus.NAVIGATING || state.status == NavStatus.PREVIEW -> 17.0
                 else -> 16.0
             }
-            emitFocus(point, zoom, resetNorth = true, carAtBottom = state.route != null)
+            val route = state.route
+            val heading = if (route != null) routeTravelBearing(point, route) ?: state.userBearing else null
+            emitFocus(
+                point,
+                zoom,
+                resetNorth = route == null || heading == null,
+                carAtBottom = route != null,
+                headingUp = route != null && heading != null,
+                bearing = heading
+            )
         } else {
             if (visible) {
                 if (tracker.isRunning) tracker.restart() else tracker.start()
@@ -785,7 +806,14 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 message = null
             ).withProgress(progress)
         }
-        emitFocus(position, 17.0, resetNorth = true, carAtBottom = true)
+        val heading = routeTravelBearing(position, route) ?: state.userBearing
+        emitFocus(
+            position,
+            17.0,
+            carAtBottom = true,
+            headingUp = heading != null,
+            bearing = heading
+        )
         viewModelScope.launch {
             val current = _ui.value.route ?: return@launch
             sendRouteToAll(current)
@@ -820,6 +848,10 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
             )
         }
         setSessionActive(false)
+        _ui.value.userLocation?.let { point ->
+            // Back to a plain north-up map after the route ends or is cancelled.
+            emitFocus(point, _ui.value.mapZoom, applyZoom = false, resetNorth = true)
+        }
         sendStateAsync()
     }
 
@@ -877,7 +909,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 _ui.update {
                     it.copy(rerouting = true, offRoute = true).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true)
+                val heading = navigationHeading(point, route)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true, headingUp = heading != null, bearing = heading)
                 sendStateAsync()
                 requestReroute(route, point)
             }
@@ -886,7 +919,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 _ui.update {
                     it.copy(rerouting = rerouteInFlight, offRoute = isOffRoute).withProgress(progress)
                 }
-                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true)
+                val heading = navigationHeading(point, route)
+                if (state.followUser) emitFocus(point, 17.0, applyZoom = false, carAtBottom = true, headingUp = heading != null, bearing = heading)
                 sendStateAsync()
             }
         }
@@ -959,6 +993,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 base.copy(
                     navActive = false,
                     arrived = false,
+                    bearingDegrees = if (s.status == NavStatus.PREVIEW && route != null && s.userLocation != null) {
+                        routeTravelBearing(s.userLocation, route) ?: s.userBearing
+                    } else {
+                        s.userBearing
+                    },
                     routeVersion = route?.version ?: 0,
                     destinationName = route?.destinationName ?: s.destination?.name,
                     destinationLat = destination?.lat,
@@ -985,6 +1024,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
                 base.copy(
                     navActive = true,
                     arrived = false,
+                    bearingDegrees = if (route != null && s.userLocation != null) {
+                        navigationHeading(s.userLocation, route) ?: s.userBearing
+                    } else {
+                        s.userBearing
+                    },
                     routeVersion = route?.version ?: 0,
                     destinationName = route?.destinationName ?: s.destination?.name,
                     destinationLat = route?.destination?.lat,
@@ -1148,15 +1192,62 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app), PhoneBridgeCallb
 
     // ---------------------------------------------------------------- helpers
 
-    /** Close north-up camera on the route start with the car below the center. */
-    private fun focusOnRouteStart(route: RouteData) {
-        val point = _ui.value.userLocation ?: route.points.firstOrNull() ?: route.destination
-        emitFocus(point, 17.0, resetNorth = true, carAtBottom = true)
+    /** Bearing along the route at [point], for a heading-up map. Null when there is no route. */
+    private fun routeTravelBearing(point: LatLon, route: RouteData?): Float? {
+        val r = route ?: return null
+        if (r.points.size < 2) return null
+        return runCatching { RouteProjector.progress(point, r).travelBearingDegrees }.getOrNull()
     }
 
-    private fun emitFocus(point: LatLon, zoom: Double, applyZoom: Boolean = true, resetNorth: Boolean = false, carAtBottom: Boolean = false) {
+    /**
+     * Heading for the map during live navigation: the route direction while the car is on
+     * the route, otherwise the GPS bearing. This keeps the road ahead pointing up.
+     */
+    private fun navigationHeading(point: LatLon, route: RouteData): Float? {
+        val routeBearing = routeTravelBearing(point, route)
+        val progress = runCatching { RouteProjector.progress(point, route) }.getOrNull()
+        val onRoute = progress == null || progress.distanceFromRouteMeters <= 50.0
+        if (routeBearing != null && (onRoute || _ui.value.userBearing == null)) return routeBearing
+        return _ui.value.userBearing ?: routeBearing
+    }
+
+    /** Heading-up close camera on the route start with the car near the bottom. */
+    private fun focusOnRouteStart(route: RouteData) {
+        val point = _ui.value.userLocation ?: route.points.firstOrNull() ?: route.destination
+        val heading = routeTravelBearing(point, route) ?: _ui.value.userBearing
+        emitFocus(
+            point,
+            17.0,
+            carAtBottom = true,
+            headingUp = heading != null,
+            bearing = heading
+        )
+    }
+
+    private fun emitFocus(
+        point: LatLon,
+        zoom: Double,
+        applyZoom: Boolean = true,
+        resetNorth: Boolean = false,
+        carAtBottom: Boolean = false,
+        headingUp: Boolean = false,
+        bearing: Float? = null
+    ) {
         focusCounter += 1
-        _ui.update { it.copy(focusRequest = FocusRequest(focusCounter, point, zoom, applyZoom, resetNorth, carAtBottom)) }
+        _ui.update {
+            it.copy(
+                focusRequest = FocusRequest(
+                    focusCounter,
+                    point,
+                    zoom,
+                    applyZoom,
+                    resetNorth,
+                    carAtBottom,
+                    headingUp,
+                    bearing
+                )
+            )
+        }
     }
 
     fun clearMessage() {

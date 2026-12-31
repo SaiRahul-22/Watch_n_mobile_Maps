@@ -25,14 +25,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.ui.collectAsStateWithLifecycle()
-            // Keep the watch screen on only during live navigation, not in preview,
-            // so a set destination does not drain the watch battery.
-            val keepAwake = state.state?.let { it.navActive && !it.arrived } == true
-            LaunchedEffect(keepAwake) {
-                if (keepAwake) {
+            // Keep the watch screen on from the moment a destination is set until arrival
+            // or until the phone cancels the route. Then the watch may sleep again.
+            val live = state.state
+            val destinationSet = live != null && !live.arrived &&
+                (live.navActive || live.routeVersion != 0 || live.destinationLat != null || state.route != null)
+            LaunchedEffect(destinationSet) {
+                if (destinationSet) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    window.decorView.keepScreenOn = true
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    window.decorView.keepScreenOn = false
                 }
             }
             MaterialTheme {
@@ -42,7 +46,8 @@ class MainActivity : ComponentActivity() {
                     onZoomOut = viewModel::zoomOut,
                     onRecenter = viewModel::recenter,
                     onDrag = viewModel::onDrag,
-                    onVisibleTiles = viewModel::onVisibleTiles
+                    onVisibleTiles = viewModel::onVisibleTiles,
+                    onViewportSize = viewModel::onViewportSize
                 )
             }
         }
@@ -55,7 +60,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.decorView.keepScreenOn = false
         viewModel.onUiHidden()
         super.onStop()
+    }
+
+    /** Swipe back or the watch back gesture must not close the app. Close with the watch button. */
+    @Deprecated("Deprecated in Android, but it is the back handler on Wear OS 2 (targetSdk 28).")
+    override fun onBackPressed() {
+        // Ignore. The app closes only with the physical watch button.
     }
 }

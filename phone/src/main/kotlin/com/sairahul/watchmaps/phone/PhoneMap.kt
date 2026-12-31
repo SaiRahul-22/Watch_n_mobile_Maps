@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.sairahul.watchmaps.shared.LatLon
 import com.sairahul.watchmaps.shared.MapStyle
 import com.sairahul.watchmaps.shared.MapStyles
+import com.sairahul.watchmaps.shared.TileMath
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
@@ -110,23 +111,12 @@ class RotatingMapView(context: Context) : MapView(context) {
     }
 }
 
+/** Car position below the phone screen center while a route is shown (fraction of height). */
+private const val CAR_SCREEN_OFFSET_FRACTION = 0.16f
+
 private fun tileFilter(style: MapStyle, dark: Boolean): ColorMatrixColorFilter =
     ColorMatrixColorFilter(ColorMatrix(MapStyles.tileMatrix(style.id, dark)))
 
-/** Shifts the map center north so the car marker sits below the middle of the screen. */
-private fun centerWithCarOffset(map: MapView, point: GeoPoint): GeoPoint {
-    val h = map.height
-    if (h <= 0 || map.mapOrientation != 0f) return point
-    return try {
-        val proj = map.projection
-        val px = proj.toPixels(point, android.graphics.Point())
-        px.y = (px.y - h * 0.14f).toInt()
-        val shifted = proj.fromPixels(px.x, px.y)
-        GeoPoint(shifted.latitude, shifted.longitude)
-    } catch (_: Exception) {
-        point
-    }
-}
 
 /**
  * osmdroid map for the phone. Pan and pinch work with touch. Two fingers also rotate the map
@@ -229,6 +219,9 @@ fun PhoneMap(
                     position = GeoPoint(destinationPoint.lat, destinationPoint.lon)
                     icon = destinationIcon
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    // Flat markers stay upright on screen while the map turns heading-up.
+                    setFlat(true)
+                    setRotation(0f)
                     setOnMarkerClickListener { _, _ -> true }
                     title = state.destination?.name ?: route?.destinationName.orEmpty()
                 }
@@ -243,9 +236,14 @@ fun PhoneMap(
                         icon = carIcon?.constantState?.newDrawable()?.mutate()
                         icon?.setTint(Color.parseColor(style.navColor))
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                        // The car points to the top of the screen because the map is heading-up.
+                        setFlat(true)
+                        setRotation(0f)
                     } else {
                         icon = userIcon
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                        setFlat(true)
+                        setRotation(0f)
                     }
                     setOnMarkerClickListener { _, _ -> true }
                     title = ""
@@ -260,24 +258,38 @@ fun PhoneMap(
     val map = mapView
     LaunchedEffect(focus?.id, map) {
         if (focus == null || map == null) return@LaunchedEffect
-        if (focus.resetNorth) {
+        val bearing = focus.bearing
+        // Heading-up: turn the map so the travel direction points to the top of the screen.
+        // osmdroid rotates clockwise for a positive orientation, so use -bearing.
+        if (focus.headingUp && bearing != null) {
+            val next = ((360f - bearing % 360f) % 360f + 360f) % 360f
+            if (map.mapOrientation != next) map.mapOrientation = next
+        } else if (focus.resetNorth) {
             map.mapOrientation = 0f
         }
-        val target = GeoPoint(focus.point.lat, focus.point.lon)
-        // In navigation and route preview the car sits below the center so the route
-        // and the next turns stay visible above it.
-        val cameraTarget = if (focus.carAtBottom) centerWithCarOffset(map, target) else target
+        val zoom = if (focus.applyZoom) focus.zoom else map.zoomLevelDouble
+        val target = LatLon(focus.point.lat, focus.point.lon)
+        // In navigation and route preview the car sits near the bottom and the route
+        // ahead fills the screen above it. The offset follows the heading-up rotation.
+        val offsetPx = map.height * CAR_SCREEN_OFFSET_FRACTION
+        val cameraTarget = if (focus.carAtBottom && offsetPx > 0f) {
+            val heading = if (focus.headingUp && bearing != null) bearing else 0f
+            val center = TileMath.followCenterBearing(target, zoom, heading, offsetPx)
+            GeoPoint(center.lat, center.lon)
+        } else {
+            GeoPoint(target.lat, target.lon)
+        }
         if (!focus.applyZoom) {
-            // Per-fix follow: move to the new position at once, keep the user's zoom level.
+            // Per-fix follow: move to the new position at once, keep the zoom the user chose.
             suppressUntil.set(SystemClock.elapsedRealtime() + 120L)
             map.controller.setCenter(cameraTarget)
         } else if (state.isNavigating || focus.carAtBottom) {
             suppressUntil.set(SystemClock.elapsedRealtime() + 300L)
             map.controller.setCenter(cameraTarget)
-            map.controller.setZoom(focus.zoom)
+            map.controller.setZoom(zoom)
         } else {
             suppressUntil.set(SystemClock.elapsedRealtime() + 800L)
-            map.controller.animateTo(cameraTarget, focus.zoom, 300L)
+            map.controller.animateTo(cameraTarget, zoom, 300L)
         }
     }
 

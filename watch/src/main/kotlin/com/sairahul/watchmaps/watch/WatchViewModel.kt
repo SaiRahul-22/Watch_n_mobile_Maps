@@ -9,6 +9,7 @@ import com.sairahul.watchmaps.shared.LatLon
 import com.sairahul.watchmaps.shared.LiveState
 import com.sairahul.watchmaps.shared.RouteCodec
 import com.sairahul.watchmaps.shared.RouteData
+import com.sairahul.watchmaps.shared.RouteProjector
 import com.sairahul.watchmaps.shared.StateCodec
 import com.sairahul.watchmaps.shared.TileCache
 import com.sairahul.watchmaps.shared.TileKey
@@ -62,6 +63,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
     private val bt = BtWatchClient(app, viewModelScope, this)
 
     private var visible = false
+    private var viewportHeightPx = 476
     private var tickerJob: Job? = null
     private var cameraJob: Job? = null
     private var cameraTarget: LatLon? = null
@@ -134,9 +136,24 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
 
     // ---------------------------------------------------------------- camera
 
-    /** Camera center for follow mode: the car sits a little below the center while a route is set. */
+    /** Camera center for follow mode: the car sits near the bottom while a route is set. */
     private fun followTarget(point: LatLon, zoom: Int, hasRoute: Boolean): LatLon =
-        if (hasRoute) TileMath.followCenter(point, zoom, CAR_OFFSET_PX) else point
+        if (hasRoute) TileMath.followCenter(point, zoom, viewportHeightPx * CAR_OFFSET_FRACTION) else point
+
+    /** Keeps the car at the same height on every watch screen shape. */
+    fun onViewportSize(width: Int, height: Int) {
+        if (height <= 0 || height == viewportHeightPx) return
+        viewportHeightPx = height
+        val s = _ui.value
+        val pos = s.state?.position
+        val hasRoute = s.route != null || s.state?.routeVersion != 0
+        if (s.follow && pos != null && hasRoute) {
+            val target = followTarget(pos, s.zoom, true)
+            cameraTarget = target
+            _ui.update { it.copy(center = target) }
+            startCameraLoop()
+        }
+    }
 
     fun zoomIn() {
         cameraJob?.cancel()
@@ -350,7 +367,13 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             follow && started -> destination
             else -> null
         }
-        val bearing = state.bearingDegrees
+        // Heading-up: the phone sends the route travel bearing. Fall back to the route itself.
+        val routeBearing = if (position != null && newRoute != null) {
+            runCatching { RouteProjector.progress(position, newRoute).travelBearingDegrees }.getOrNull()
+        } else {
+            null
+        }
+        val bearing = state.bearingDegrees ?: routeBearing
         if (target != null) {
             cameraTarget = target
             headingTarget = bearing ?: headingTarget
@@ -397,12 +420,16 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
             // The state message may arrive just after the channel; if so, the ticker asks again.
             if (route.version != version || _ui.value.state?.routeVersion != version) return@launch
             var followTargetPoint: LatLon? = null
+            val routeBearing = _ui.value.state?.position?.let { pos ->
+                runCatching { RouteProjector.progress(pos, route).travelBearingDegrees }.getOrNull()
+            }
+            val heading = _ui.value.state?.bearingDegrees ?: routeBearing
             _ui.update { s ->
                 val pos = s.state?.position ?: route.points.firstOrNull()
                 val hasRoute = s.state?.routeVersion != 0
                 val zoom = if (s.state?.navActive == true || s.state?.routeVersion != 0) maxOf(s.zoom, PREVIEW_ZOOM) else s.zoom
                 if (pos != null && s.follow) {
-                    // North-up close view that follows the car, also in route preview.
+                    // Heading-up close view that follows the car, also in route preview.
                     followTargetPoint = followTarget(pos, zoom, hasRoute)
                     s.copy(
                         route = route,
@@ -410,15 +437,15 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
                         center = followTargetPoint ?: s.center,
                         zoom = zoom,
                         follow = true,
-                        displayBearing = s.state?.bearingDegrees ?: s.displayBearing
+                        displayBearing = heading ?: s.displayBearing
                     )
                 } else {
-                    s.copy(route = route, phoneConnected = true)
+                    s.copy(route = route, phoneConnected = true, displayBearing = heading ?: s.displayBearing)
                 }
             }
             followTargetPoint?.let { target ->
                 cameraTarget = target
-                headingTarget = _ui.value.state?.bearingDegrees ?: headingTarget
+                headingTarget = heading ?: headingTarget
                 cameraJob?.cancel()
                 cameraJob = null
             }
@@ -568,8 +595,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app), WatchBridgeCallb
         const val WATCH_CACHE_BYTES = 48L * 1024L * 1024L
         /** Close navigation zoom on the watch (integer zoom). */
         const val PREVIEW_ZOOM = 17
-        /** Screen pixels between the car and the center so the route ahead stays visible. */
-        const val CAR_OFFSET_PX = 118f
+        /** Car sits this fraction of the screen height below the center (about 68% down). */
+        const val CAR_OFFSET_FRACTION = 0.18f
         /** Camera easing per 16 ms frame for smooth watch map movement. */
         const val FOLLOW_EASE = 0.20f
         private const val KEY_STATE = "last_live_state"

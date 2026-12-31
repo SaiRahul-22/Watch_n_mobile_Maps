@@ -128,7 +128,9 @@ data class RouteProgress(
     val nextTurnName: String = "",
     /** The maneuver after the next one, for a "Then ..." line. Null when none is left. */
     val thenTurnText: String? = null,
-    val thenTurnModifier: String? = null
+    val thenTurnModifier: String? = null,
+    /** Compass bearing of the route segment at the projected position. 0 = north. */
+    val travelBearingDegrees: Float = 0f
 )
 
 object RouteProjector {
@@ -151,6 +153,7 @@ object RouteProjector {
         var bestAlong = 0.0
         var bestLat = pts[0].lat
         var bestLon = pts[0].lon
+        var bestBearing = bearingDegrees(pts[0], pts[1])
         var cumulative = 0.0
 
         for (i in 0 until pts.size - 1) {
@@ -176,6 +179,7 @@ object RouteProjector {
                 bestAlong = cumulative + t * segLen
                 bestLat = a.lat + (b.lat - a.lat) * t
                 bestLon = a.lon + (b.lon - a.lon) * t
+                if (segLen > 1e-6) bestBearing = bearingDegrees(a, b)
             }
             cumulative += segLen
         }
@@ -211,7 +215,8 @@ object RouteProjector {
             nextTurnModifier = nextStep?.modifier.orEmpty(),
             nextTurnName = nextStep?.name.orEmpty(),
             thenTurnText = thenStep?.instruction,
-            thenTurnModifier = thenStep?.modifier
+            thenTurnModifier = thenStep?.modifier,
+            travelBearingDegrees = bestBearing
         )
     }
 

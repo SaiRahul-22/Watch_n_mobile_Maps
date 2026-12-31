@@ -2,8 +2,10 @@ package com.sairahul.watchmaps.shared
 
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.sinh
 import kotlin.math.sin
 
@@ -152,6 +154,27 @@ object TileMath {
         val x = lonToWorldX(point.lon, z)
         val y = (latToWorldY(point.lat, z) - offsetDownPx).coerceIn(0.0, ws - 1e-6)
         return LatLon(worldYToLat(y, z), worldXToLon(x, z))
+    }
+
+    /**
+     * Center point for a heading-up map at a fractional (double) zoom. The map is rotated
+     * so [bearingDegrees] points up, and [point] is drawn [offsetDownPx] pixels below the
+     * screen center. Works for any zoom the phone map uses.
+     */
+    fun followCenterBearing(point: LatLon, zoom: Double, bearingDegrees: Float, offsetDownPx: Float): LatLon {
+        val ws = TILE_SIZE * 2.0.pow(zoom.coerceIn(0.0, TileKey.MAX_ZOOM.toDouble()))
+        val wrapped = ((point.lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
+        val x0 = (wrapped + 180.0) / 360.0 * ws
+        val lat = point.lat.coerceIn(-MAX_LATITUDE, MAX_LATITUDE)
+        val s = sin(Math.toRadians(lat))
+        val y0 = (0.5 - ln((1 + s) / (1 - s)) / (4 * PI)) * ws
+        val b = Math.toRadians(bearingDegrees.toDouble())
+        // Screen up points along the travel bearing. The center sits above the car on screen.
+        val cx = (x0 + offsetDownPx * sin(b)).coerceIn(0.0, ws - 1e-6)
+        val cy = (y0 - offsetDownPx * cos(b)).coerceIn(0.0, ws - 1e-6)
+        val lon = cx / ws * 360.0 - 180.0
+        val n = PI - 2.0 * PI * cy / ws
+        return LatLon(Math.toDegrees(atan(sinh(n))), lon)
     }
 
     /**

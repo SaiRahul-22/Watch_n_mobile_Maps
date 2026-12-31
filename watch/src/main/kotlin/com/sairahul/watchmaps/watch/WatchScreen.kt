@@ -64,10 +64,12 @@ import com.sairahul.watchmaps.shared.TileKey
 import com.sairahul.watchmaps.shared.TileMath
 import com.sairahul.watchmaps.shared.formatDistance
 import com.sairahul.watchmaps.shared.formatDuration
+import com.sairahul.watchmaps.shared.normalizeBearing
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Colours for the dark and light watch themes. The phone theme is followed. */
@@ -162,7 +164,9 @@ private fun clockTime(etaSeconds: Double?): String {
  * Full-screen live map for the 402 x 476 rectangular watch screen.
  * Layout follows the drawing: connected dot and next turn on top, car on the map,
  * a row with speedometer, +, - and location just above the bottom trip card.
- * The map is always north-up. One finger drags, two fingers pinch to zoom.
+ * When a destination is set the map is heading-up (travel direction at the top) with the
+ * car near the bottom, so the road ahead is visible. Without a route it is north-up.
+ * One finger drags, two fingers pinch to zoom.
  * Long press the location button to hide or show the + and - buttons.
  */
 @Composable
@@ -172,7 +176,8 @@ fun WatchScreen(
     onZoomOut: () -> Unit,
     onRecenter: () -> Unit,
     onDrag: (Float, Float) -> Unit,
-    onVisibleTiles: (List<TileKey>) -> Unit
+    onVisibleTiles: (List<TileKey>) -> Unit,
+    onViewportSize: (Int, Int) -> Unit = { _, _ -> }
 ) {
     var widthPx by remember { mutableStateOf(0) }
     var heightPx by remember { mutableStateOf(0) }
@@ -187,7 +192,13 @@ fun WatchScreen(
         if (widthPx <= 0 || heightPx <= 0) {
             emptyList()
         } else {
-            TileMath.visibleTiles(state.center, state.zoom, widthPx.toFloat(), heightPx.toFloat())
+            // The heading-up map turns the tiles. Cover the full diagonal so no corner is empty.
+            val side = hypot(widthPx.toDouble(), heightPx.toDouble()).toFloat()
+            val shiftX = (widthPx - side) / 2f
+            val shiftY = (heightPx - side) / 2f
+            TileMath.visibleTiles(state.center, state.zoom, side, side).map { placement ->
+                placement.copy(left = placement.left + shiftX, top = placement.top + shiftY)
+            }
         }
     }
     val visibleKeys = remember(visible) { visible.map { it.key } }
@@ -240,105 +251,116 @@ fun WatchScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(colors.bg)) {
+    Box(Modifier.fillMaxSize().background(colors.bg).then(gestureModifier)) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged {
                     widthPx = it.width
                     heightPx = it.height
+                    onViewportSize(it.width, it.height)
                 }
-                .then(gestureModifier)
         ) {
-            // 1. Cached tiles. Missing tiles stay as background; the phone is asked for them.
-            drawIntoCanvas { canvas ->
-                val native = canvas.nativeCanvas
-                for (placement in visible) {
-                    val bitmap = state.tiles[placement.key] ?: continue
-                    val left = placement.left
-                    val top = placement.top
-                    native.drawBitmap(
-                        bitmap,
-                        null,
-                        RectF(left, top, left + placement.sizePx, top + placement.sizePx),
-                        tilePaint
-                    )
-                }
-            }
-
-            // 2. Route line with a dark outline for contrast over any tile.
+            val live = state.state
             val route = state.route
-            if (route != null && route.points.size >= 2) {
-                val path = Path()
-                route.points.forEachIndexed { index, point ->
-                    val (x, y) = TileMath.latLonToScreen(point, state.center, state.zoom, size.width, size.height)
-                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val hasRoute = route != null || live?.routeVersion != 0
+            // Heading-up while a destination is set: the travel direction points to the top.
+            val heading = if (hasRoute) normalizeBearing(state.displayBearing ?: live?.bearingDegrees ?: 0f) else 0f
+            val position = live?.position
+            val pivot = if (position != null) {
+                val (px, py) = TileMath.latLonToScreen(position, state.center, state.zoom, size.width, size.height)
+                Offset(px, py)
+            } else {
+                Offset(size.width / 2f, size.height / 2f)
+            }
+            // Rotate tiles, route and destination around the car, so the car stays in place.
+            rotate(degrees = -heading, pivot = pivot) {
+                // 1. Cached tiles. Missing tiles stay as background; the phone is asked for them.
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    for (placement in visible) {
+                        val bitmap = state.tiles[placement.key] ?: continue
+                        val left = placement.left
+                        val top = placement.top
+                        native.drawBitmap(
+                            bitmap,
+                            null,
+                            RectF(left, top, left + placement.sizePx, top + placement.sizePx),
+                            tilePaint
+                        )
+                    }
                 }
-                val lineColor = Color(android.graphics.Color.parseColor(mapStyle.routeColor))
-                drawPath(
-                    path = path,
-                    color = colors.casing,
-                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    path = path,
-                    color = lineColor,
-                    style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
 
-                // 3. Destination marker.
-                val (dx, dy) = TileMath.latLonToScreen(route.destination, state.center, state.zoom, size.width, size.height)
-                val destCenter = Offset(dx, dy)
-                drawCircle(Color.White, radius = 8.dp.toPx(), center = destCenter)
-                drawCircle(colors.red, radius = 6.dp.toPx(), center = destCenter)
-                drawCircle(Color.White, radius = 1.6.dp.toPx(), center = destCenter)
+                // 2. Route line with a dark outline for contrast over any tile.
+                if (route != null && route.points.size >= 2) {
+                    val path = Path()
+                    route.points.forEachIndexed { index, point ->
+                        val (x, y) = TileMath.latLonToScreen(point, state.center, state.zoom, size.width, size.height)
+                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    val lineColor = Color(android.graphics.Color.parseColor(mapStyle.routeColor))
+                    drawPath(
+                        path = path,
+                        color = colors.casing,
+                        style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = path,
+                        color = lineColor,
+                        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+
+                    // 3. Destination marker.
+                    val (dx, dy) = TileMath.latLonToScreen(route.destination, state.center, state.zoom, size.width, size.height)
+                    val destCenter = Offset(dx, dy)
+                    drawCircle(Color.White, radius = 8.dp.toPx(), center = destCenter)
+                    drawCircle(colors.red, radius = 6.dp.toPx(), center = destCenter)
+                    drawCircle(Color.White, radius = 1.6.dp.toPx(), center = destCenter)
+                }
             }
 
             // 4. User marker on top. A car in the map style colour while a destination is set.
-            state.state?.position?.let { position ->
+            if (position != null) {
                 val (ux, uy) = TileMath.latLonToScreen(position, state.center, state.zoom, size.width, size.height)
                 val userCenter = Offset(ux, uy)
                 val carColor = Color(android.graphics.Color.parseColor(mapStyle.navColor))
-                val showCar = route != null || state.state.routeVersion != 0
-                if (showCar) {
-                    val bearing = state.displayBearing ?: state.state?.bearingDegrees ?: 0f
-                    rotate(degrees = bearing, pivot = userCenter) {
-                        drawCircle(Color.Black.copy(alpha = 0.25f), radius = 15.dp.toPx(), center = Offset(ux, uy + 1.dp.toPx()))
-                        // Wheels
-                        for (wx in listOf(-9f, 6f)) {
-                            for (wy in listOf(-10f, 6f)) {
-                                drawRoundRect(
-                                    color = Color(0xFF1A1A1A),
-                                    topLeft = Offset(ux + wx.dp.toPx(), uy + wy.dp.toPx()),
-                                    size = Size(3.dp.toPx(), 8.dp.toPx()),
-                                    cornerRadius = CornerRadius(1.dp.toPx())
-                                )
-                            }
+                if (hasRoute) {
+                    // Heading-up map: the car always points to the top of the screen.
+                    drawCircle(Color.Black.copy(alpha = 0.25f), radius = 15.dp.toPx(), center = Offset(ux, uy + 1.dp.toPx()))
+                    // Wheels
+                    for (wx in listOf(-9f, 6f)) {
+                        for (wy in listOf(-10f, 6f)) {
+                            drawRoundRect(
+                                color = Color(0xFF1A1A1A),
+                                topLeft = Offset(ux + wx.dp.toPx(), uy + wy.dp.toPx()),
+                                size = Size(3.dp.toPx(), 8.dp.toPx()),
+                                cornerRadius = CornerRadius(1.dp.toPx())
+                            )
                         }
-                        // Body
-                        drawRoundRect(
-                            color = carColor,
-                            topLeft = Offset(ux - 7.dp.toPx(), uy - 15.dp.toPx()),
-                            size = Size(14.dp.toPx(), 30.dp.toPx()),
-                            cornerRadius = CornerRadius(5.dp.toPx())
-                        )
-                        // Windscreen and roof
-                        drawRoundRect(
-                            color = Color(0xFF263238),
-                            topLeft = Offset(ux - 5.dp.toPx(), uy - 9.dp.toPx()),
-                            size = Size(10.dp.toPx(), 5.dp.toPx()),
-                            cornerRadius = CornerRadius(1.5.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = Color(0xFF263238),
-                            topLeft = Offset(ux - 5.dp.toPx(), uy + 1.dp.toPx()),
-                            size = Size(10.dp.toPx(), 7.dp.toPx()),
-                            cornerRadius = CornerRadius(1.5.dp.toPx())
-                        )
                     }
+                    // Body
+                    drawRoundRect(
+                        color = carColor,
+                        topLeft = Offset(ux - 7.dp.toPx(), uy - 15.dp.toPx()),
+                        size = Size(14.dp.toPx(), 30.dp.toPx()),
+                        cornerRadius = CornerRadius(5.dp.toPx())
+                    )
+                    // Windscreen and roof
+                    drawRoundRect(
+                        color = Color(0xFF263238),
+                        topLeft = Offset(ux - 5.dp.toPx(), uy - 9.dp.toPx()),
+                        size = Size(10.dp.toPx(), 5.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color(0xFF263238),
+                        topLeft = Offset(ux - 5.dp.toPx(), uy + 1.dp.toPx()),
+                        size = Size(10.dp.toPx(), 7.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx())
+                    )
                 } else {
                     drawCircle(colors.accent.copy(alpha = 0.22f), radius = 15.dp.toPx(), center = userCenter)
-                    val bearing = state.displayBearing ?: state.state?.bearingDegrees
+                    val bearing = state.displayBearing ?: live?.bearingDegrees
                     if (bearing != null) {
                         rotate(degrees = bearing, pivot = userCenter) {
                             val arrow = Path().apply {
@@ -435,7 +457,10 @@ fun WatchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    if (showZoomButtons) {
+                    // While a route is shown the center stays free for the car and route ahead.
+                    // Pinch still zooms and works in every mode.
+                    val routeActive = route != null || live?.routeVersion != 0
+                    if (showZoomButtons && !routeActive) {
                         MapButton(symbol = "+", description = "Zoom in", colors = colors, compact = true, onClick = onZoomIn)
                         MapButton(symbol = "−", description = "Zoom out", colors = colors, compact = true, onClick = onZoomOut)
                     }

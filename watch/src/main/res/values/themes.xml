@@ -3,6 +3,8 @@
     <style name="Theme.WatchMaps" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/watch_bg</item>
         <item name="android:colorBackground">@color/watch_bg</item>
+        <!-- No swipe-to-close: the map drag must work from the middle and the left edge. -->
+        <item name="android:windowSwipeToDismiss">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
