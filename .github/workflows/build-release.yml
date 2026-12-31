@@ -67,19 +67,19 @@ jobs:
             fi
           fi
 
-      - name: Apply V1.7.2 source patch
+      - name: Apply V1.7.3 source patch
         shell: bash
         run: |
-          if [ -f v172.part.00 ]; then
-            cat v172.part.* > /tmp/v172.b64
-            base64 -d /tmp/v172.b64 | gunzip > /tmp/v172.patch
-            git apply /tmp/v172.patch
-            rm -f v172.part.* /tmp/v172.b64 /tmp/v172.patch
+          if [ -f v173.part.00 ]; then
+            cat v173.part.* > /tmp/v173.b64
+            base64 -d /tmp/v173.b64 | gunzip > /tmp/v173.patch
+            git apply /tmp/v173.patch
+            rm -f v173.part.* /tmp/v173.b64 /tmp/v173.patch
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Update source for MapsWear V1.7.2"
+              git commit -m "Update source for MapsWear V1.7.3"
               git push origin HEAD:main
             fi
           fi
@@ -94,33 +94,41 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.7.2.apk
-          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.7.2.apk
+          cp phone/build/outputs/apk/release/phone-release.apk release/MapsWear-Phone-V1.7.3.apk
+          cp watch/build/outputs/apk/release/watch-release.apk release/MapsWear-Watch-V1.7.3.apk
           ls -l release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.2
+          tag_name: v1.7.3
           target_commitish: main
-          name: MapsWear V1.7.2
+          name: MapsWear V1.7.3
           body: |
-            MapsWear V1.7.2 makes navigation easy to read on both the phone and the watch.
+            MapsWear V1.7.3 adds daily-use fixes on top of V1.7.2. Navigation, turns and the heading-up view stay the same.
 
-            - Phone and watch map direction: when a destination is set, the map turns so your travel direction points to the top of the screen. The road ahead is always above the car.
-            - Car position: the car sits near the bottom of the screen. The road you already passed stays behind you, and the next turns stay in view.
-            - Car icon: the car icon always points to the top. It no longer shows sideways during preview or navigation.
-            - Watch screen stays on: the watch screen stays awake from the moment a destination is set until you arrive or cancel the route on the phone.
-            - Map drag on watch: you can drag the map from the middle or the left edge in every mode. Swipe-to-close is disabled. The app closes only with the watch button.
-            - Rotation: two-finger map rotation on the phone still works. The watch map turns smoothly with your travel direction.
-            - Preview: the destination preview on the watch also uses the heading-up view with the car near the bottom.
+            Phone:
+            - Car position: the car now sits above the bottom destination panel, so the car icon is fully visible.
+            - Car icon: the phone map shows a clear top-view car shape with windows and lights.
+            - Google Maps link button: paste a Google Maps link (full or short share link) and get latitude and longitude. Tap the numbers to copy them, then paste them in Search.
+            - Named map pin: long press the map to give a point a name. It is saved in Recent and Saved, with the name below the coordinates.
+            - Faster re-route: when you leave the route by more than 20 m, the app re-routes and updates the watch right away.
+            - Map tiles: larger tile queue and cache help tiles load while you swipe during a route.
 
-            - `MapsWear-Phone-V1.7.2.apk`: Android phone (Android 8.0+).
-            - `MapsWear-Watch-V1.7.2.apk`: Oppo Watch 46mm with Wear Installer 2.
+            Watch:
+            - + and - buttons: they now stay visible during a route. Long press the location button to hide or show them at any time.
+            - Crystal glass turn card: the top turn card is translucent, so the map and route behind it stay visible and the text stays clear.
+            - Drawn turn arrows: the turn card shows clear bent left/right arrows, slight and sharp turns, U-turn, roundabout and arrival icons.
+            - Car front/back marks: tiny headlights, tail lights and a small chevron show which way the car points.
+            - Full map coverage: tiles now cover the whole turned map while heading-up, so there are no black bars when you swipe or drive.
+            - Watch position and heading-up view are unchanged.
 
-            Both APKs use the same signing key, so they install as updates over 1.7.1.
+            - `MapsWear-Phone-V1.7.3.apk`: Android phone (Android 8.0+).
+            - `MapsWear-Watch-V1.7.3.apk`: Oppo Watch 46mm with Wear Installer 2.
+
+            Both APKs use the same signing key, so they install as updates over 1.7.2.
             Map data © OpenStreetMap contributors.
           files: |
-            release/MapsWear-Phone-V1.7.2.apk
-            release/MapsWear-Watch-V1.7.2.apk
+            release/MapsWear-Phone-V1.7.3.apk
+            release/MapsWear-Watch-V1.7.3.apk
           fail_on_unmatched_files: true
